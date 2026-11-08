@@ -8,7 +8,7 @@ test('Hermes token-count footer clears stale working status after a turn', () =>
     const source = fs.readFileSync('static/app.js', 'utf8');
     const context = vm.createContext({});
     vm.runInContext(source.slice(source.indexOf('const HERMES_SPINNER'), source.indexOf('function isEuniceFooter')) +
-        source.slice(source.indexOf('function isHermesStatus'), source.indexOf('function parseCodexWorking')), context);
+        source.slice(source.indexOf('function isPiComposerRule'), source.indexOf('function parseCodexWorking')), context);
     const idle = fs.readFileSync('tests/fixtures/hermes/idle_after_turn.txt', 'utf8').trimEnd().split('\n');
     const busy = ['( •_•)>⌐■-■ mulling... ⏱ 4s', '☤ ❯ msg=interrupt · /queue · /bg · /steer · Ctrl+C cancel'];
     assert.equal(context.parseHermesWorking(idle), null);
@@ -16,6 +16,39 @@ test('Hermes token-count footer clears stale working status after a turn', () =>
     assert.equal(context.parseHermesWorking([...idle, ...busy]).verb, 'Mulling');
     assert.equal(context.isHermesStatus(busy[1]), false);
     assert.equal(context.isHermesStatus('╭─ ☤ Hermes ───╮'), false);
+});
+
+test('Pi working border and elapsed timer clear once the idle composer returns', () => {
+    const source = fs.readFileSync('static/app.js', 'utf8');
+    const context = vm.createContext({});
+    vm.runInContext(source.slice(source.indexOf('const HERMES_SPINNER'), source.indexOf('function isEuniceFooter')) +
+        source.slice(source.indexOf('function isPiComposerRule'), source.indexOf('function parseCodexWorking')), context);
+    const working = [
+        '$ cargo test',
+        'Elapsed 2.4s',
+        '── ⠸ Working ───────────────────────────────────────────────',
+        '────────────────────────────────────────────────────────────',
+        '~/p/tmux (main)',
+        '1.2%/262k (auto)  (abliteration) abliterated-model-large-v2 • medium',
+    ];
+    assert.deepEqual({ ...context.parsePiWorking(working) }, { verb: 'Working', meta: '2.4s' });
+
+    const compacting = [
+        '── ⠋ Compacting context... (escape to cancel) ──────────────',
+        '────────────────────────────────────────────────────────────',
+        '~/p/tmux (main)',
+        '82.0%/262k (auto)  (openrouter) z-ai/glm-5-turbo • high',
+    ];
+    assert.deepEqual({ ...context.parsePiWorking(compacting) }, { verb: 'Compacting context', meta: '' });
+
+    const idleAfter = [
+        ...working,
+        '────────────────────────────────────────────────────────────',
+        '────────────────────────────────────────────────────────────',
+        '~/p/tmux (main)',
+        '1.4%/262k (auto)  (abliteration) abliterated-model-large-v2 • medium',
+    ];
+    assert.equal(context.parsePiWorking(idleAfter), null);
 });
 
 test('white and cream ANSI foregrounds render black without changing terminal state', () => {

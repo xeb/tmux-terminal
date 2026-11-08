@@ -1,13 +1,18 @@
 # Session model picker
 
-Click the black CLI badge in the top bar to open **Model & effort** for that
-window. Pick a model, adjust its effort, then Apply. Cancel leaves the CLI's
+Click the black CLI badge in the top bar to open session actions for that window:
+**Model & effort**, **Change runtime** (`action: "change_runtime"`, which cleanly
+exits the active CLI in place and launches `agy`, `claude`, or `pi`), and on
+Claude or Pi windows **Restart session** (`action: "restart"`, which runs
+`/exit` or `/quit` and relaunches `claude --yolo --resume <SESSION_ID>` or
+`pi --tui-mode regular --approve --session-id <SESSION_ID>`). In **Model &
+effort**, pick a model, adjust its effort, then Apply. Cancel leaves the CLI's
 selection uncommitted. The working and waiting tags sit before the badge so the
 right edge of Menu stays fixed as activity changes.
 
 ## CLI integration
 
-Inspected in isolated tmux windows on 2026-09-08:
+Inspected in isolated tmux windows on 2026-09-08 (Pi added 2026-11-08):
 
 | CLI | Version | Live controls |
 | --- | --- | --- |
@@ -15,13 +20,35 @@ Inspected in isolated tmux windows on 2026-09-08:
 | Codex | 0.153.4 | `/model`; choose model, then reasoning level. “More reasoning…” opens Max/Ultra where available. |
 | AGY | 1.1.28 | `/model`; up/down selects a model; left/right adjusts its supported effort levels. Some models have fixed effort. |
 | Eunice | locally extended 1.0.14 | `/model <id> [effort]` and `/effort <level>` replace the session client while preserving messages, instructions and tool outputs. |
-| Hermes | v0.21.3, upstream `4e9d3c71` (checked 2026-09-16) | `/model`; provider → model → native reasoning choices → Apply. Back returns to models; Cancel unwinds the picker. Models without reasoning controls apply on selection. |
+| Pi | 1.5.0 (`~/.pi/agent/extensions/tmux-terminal.ts`) | Publishes live provider/model/effort catalog to tmux buffer `pi_state_<pane>` and applies via `/pi-tmux-apply <nonce> <provider> <model> <effort>` with nonce-verified `@pi_model_result`. Replaces Hermes and Heretic in active selectors while exposing `abliteration`, `openrouter`, and local `ollama` (`heretic:latest`). |
+| Hermes | v0.21.3, upstream `4e9d3c71` (legacy panes) | `/model`; provider → model → native reasoning choices → Apply. Back returns to models; Cancel unwinds the picker. Models without reasoning controls apply on selection. |
 
 Claude, Codex, AGY, and Hermes read their live menus, including account-specific
 choices. No model names or reasoning menus are hardcoded in the web client.
 Their native persistence behavior applies; Claude's session-only shortcut avoids
 changing its default. Codex's [model command](https://learn.chatgpt.com/docs/developer-commands?surface=cli)
 also controls reasoning effort.
+
+Hermes model lists support case-insensitive, multi-word search. OpenRouter pins
+`openrouter/auto` and `openrouter/free` at the top of the model list ahead of
+both **Top used** and **Model name · A–Z** orderings, and starts
+with a shortlist of 12 models, with **Show all** and **Model name · A–Z** controls.
+**Top used** orders the remaining available choices by token usage over the latest 30
+completed days from the [OpenRouter Data API](https://openrouter.ai/docs/cookbook/administration/data-api).
+Unranked choices follow alphabetically. The server caches rankings for an hour,
+maps canonical model names to API IDs, and keeps free variants separate.
+`OPENROUTER_API_KEY` comes from the server environment or its local interactive
+shell; credentials never reach the browser. If refresh fails, cached rankings
+are labelled as such; without a cache, the picker explicitly falls back to A–Z.
+The server reads every page of Hermes' scrolling model menu, verifies overlapping
+rows, and returns the terminal cursor to the top before exposing the complete
+catalog. Search and popularity sorting cover the full list, including models
+outside the first terminal viewport. Hermes selections use exact model IDs:
+the bridge filters the native menu, verifies the exact entry, then selects it
+(or switches directly via `/model <id> --provider openrouter` for `openrouter/auto`
+and `openrouter/free`, which are omitted from Hermes's curated TUI manifest).
+Hermes still supplies and confirms the model's effort options.
+OpenRouter does not supply usage rankings by reasoning effort.
 
 Eunice supplies its available-provider catalog through a pane-local tmux option.
 The web bridge uses `/model --tmux`; manual users can inspect `/model --json`.
@@ -40,7 +67,11 @@ process must be relaunched once; it cannot gain commands from a binary update.
 
 ## Consistency and recovery
 
-`POST /api/session-model` accepts open, select, effort, back, apply, and cancel
+`POST /api/session-model` accepts open, inspect, catalog, select, effort, back, apply, cancel,
+restart (Claude `/exit` + `claude --yolo --resume <SESSION_ID>`, or Pi `/quit` +
+`pi --tui-mode regular --approve --session-id <SESSION_ID>`), and
+change_runtime (exits the idle CLI in place, ensures instruction links, and
+launches the requested runtime `agy`, `claude`, or `pi`)
 actions. Opening requires an idle CLI with an empty terminal composer, or its
 existing model menu. The resolved pane ID pins the operation across window
 renames/reordering. Actions verify the foreground program and a fingerprint of
@@ -52,6 +83,14 @@ change, the dialog offers Reload and reports the error. Closing a failed dialog
 does not send speculative keys. The native terminal remains available for
 recovery. Menus too narrow or otherwise unrecognized fail without choosing an
 option.
+
+Dropped HTTP responses trigger a read-only **inspect** request under the same
+pane lock. This reads the resulting menu without replaying Select or Apply.
+When the menu has closed, recovery reports that fact without claiming the change
+was applied. The host and pane stay pinned throughout recovery. Authentication
+redirects offer **Reload page** to renew sign-in; connection failures offer
+**Reconnect** to inspect again. `python3 tests/test_model_recovery.py` verifies
+the backend recovery path with a fake tmux that rejects all key sends.
 
 ## Validation
 
@@ -74,6 +113,10 @@ HERMES_TEST_URL=http://127.0.0.1:15535 \
 NODE_PATH=/tmp/tmux-terminal-browser-check/node_modules \
 node --test tests/hermes-picker.browser.test.cjs
 ```
+
+`node --test tests/model-search.browser.test.cjs` checks search, rankings,
+fallback, native indexes and effort navigation using mocked APIs at desktop
+and phone widths. It does not require a running backend or change any sessions.
 
 This requires an already-running isolated backend with `TMUX_HOSTS` set to
 `[{"id":"hermes-test","ssh":null}]` and a `hermes-verification:0` window running

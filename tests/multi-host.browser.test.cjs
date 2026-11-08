@@ -47,8 +47,8 @@ test('host selection, creation default, isolated uploads, offline recovery and m
             case '/api/project-dirs':
                 if (host === 'vade' && holdProjects) await holdProjects;
                 body = {dirs:[{name:host === 'vade' ? 'remote-project' : 'local-project',mtime:10}]}; break;
-            case '/api/agents': body = {agents:host === 'vade' ? ['codex','eunice'] : ['claude','codex','agy','eunice']}; break;
-            case '/api/new-window-named': created = true; body = {success:true,target:'0:3',window_id:'@3',agent:'codex'}; break;
+            case '/api/agents': body = {agents:host === 'vade' ? ['codex','eunice','pi'] : ['claude','codex','agy','eunice','pi']}; break;
+            case '/api/new-window-named': created = true; body = {success:true,target:'0:3',window_id:'@3',agent:'pi'}; break;
             case '/api/upload': await uploadReady; body = {success:true,path:'/remote/uploaded.txt',name:'uploaded.txt'}; break;
             case '/api/serve-file': return route.fulfill({ body:'remote file' });
             default: body = {success:true};
@@ -77,18 +77,51 @@ test('host selection, creation default, isolated uploads, offline recovery and m
 
     await page.locator('#newWindowBtn').click();
     assert.equal(await page.evaluate(() => nwHost), 'not-invented-here');
+    await page.waitForFunction(() => nwCapabilities.has('not-invented-here'));
+    assert.deepEqual(await page.locator('#nwAgentPick [role="radio"]').allTextContents(), ['AGY', 'CLAUDE', 'PI']);
+    assert.equal(await page.getByRole('radio', {name:'CLAUDE',exact:true}).isDisabled(), false);
+    assert.equal(await page.getByRole('radio', {name:'AGY',exact:true}).isDisabled(), false);
     await page.locator('#nwHostPick button', {hasText:'vade'}).click();
     await page.waitForFunction(() => projectDirs[0]?.name === 'remote-project' && nwCapabilities.has('vade'));
-    assert.equal(await page.getByRole('radio', {name:'CLAUDE',exact:true}).isDisabled(), true);
-    assert.equal(await page.getByRole('radio', {name:'CODEX',exact:true}).isDisabled(), false);
+    for (const hiddenAgent of ['CLAUDE', 'CODEX', 'EUNICE', 'AGY', 'HERMES', 'HERETIC']) {
+        assert.equal(await page.getByRole('radio', {name:hiddenAgent, exact:true}).count(), 0,
+            `${hiddenAgent} is hidden when disabled or unavailable`);
+    }
+    assert.equal(await page.getByRole('radio', {name:'PI',exact:true}).isDisabled(), false);
+    assert.equal(await page.getByRole('radio', {name:'PI',exact:true}).getAttribute('aria-checked'), 'true');
+    assert.equal(await page.locator('#nwSessionPick').count(), 0, 'Session is not selectable');
+    assert.match(await page.locator('#nwDestination').textContent(), /SESSION 0.*CREATED IF NEEDED/);
+    assert.equal(await page.locator('label[for="newWindowInput"]').textContent(), 'PROJECT');
+    assert.equal(await page.locator('#nwCreate').isDisabled(), true);
     for (const [width,height] of [[320,568],[390,300],[844,300]]) {
         await page.setViewportSize({width,height});
+        await page.waitForTimeout(60);
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
         assert.equal(overflow, false, `Host controls fit ${width}×${height}`);
+        const modal = await page.locator('#newWindowModal .new-window-modal').boundingBox();
+        assert.ok(modal.x >= 0 && modal.x + modal.width <= width + 1, `Modal fits ${width}×${height}: ${JSON.stringify(modal)}`);
+        assert.ok(modal.y >= 0 && modal.y + modal.height <= height + 1, `Modal fits ${width}×${height}: ${JSON.stringify(modal)}`);
+        if (height === 300) {
+            await page.locator('#newWindowInput').fill('rem');
+            for (const selector of ['#newWindowInput', '#nwSuggest', '.nw-suggest-item[data-index="0"]', '#nwCreate']) {
+                const box = await page.locator(selector).boundingBox();
+                assert.ok(box && box.y >= 0 && box.y + box.height <= height + 1,
+                    `${selector} stays above the keyboard: ${JSON.stringify(box)}`);
+            }
+            await page.locator('.nw-suggest-item[data-index="0"]').click();
+            assert.equal(await page.locator('#newWindowInput').inputValue(), 'remote-project');
+            await page.locator('#newWindowInput').fill('');
+        }
     }
     await page.setViewportSize({width:390,height:844});
-    await page.evaluate(async () => { closeNewWindowModal(); await submitNewWindow('new-project'); });
-    assert.equal(requests.find(r => r.path === '/api/new-window-named').host, 'vade');
+    await page.locator('#newWindowInput').fill('new-project');
+    assert.equal(await page.locator('#nwCreate').isEnabled(), true);
+    await page.locator('#nwCreate').click();
+    const createRequest = requests.find(r => r.path === '/api/new-window-named');
+    assert.equal(createRequest.host, 'vade');
+    assert.equal(createRequest.payload.agent, 'pi');
+    assert.equal(createRequest.payload.session, undefined, 'Session 0 is server-enforced');
+    await page.waitForFunction(() => sessionSelect.value === 'vade::0::@3');
     assert.equal(await page.evaluate(() => sessionSelect.value), 'vade::0::@3');
     await page.evaluate(() => createNewWindow());
     assert.equal(await page.evaluate(() => nwHost), 'not-invented-here', 'Host override resets each time');

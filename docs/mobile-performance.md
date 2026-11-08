@@ -22,6 +22,11 @@ resume immediately on return.
 
 The web client requests 200 scrollback lines, loading 200 more when scrolling
 near the top or pressing Load older output, up to the original 1000-line limit.
+Codex windows launch with `--no-alt-screen`: fullscreen Codex stores transcript
+history inside its TUI instead of tmux, leaving `capture-pane` with only the
+visible screen. Existing fullscreen sessions need to exit the client and resume
+the same session with `codex resume SESSION_ID --yolo --no-alt-screen` to restore
+tmux scrollback; changing the site's launch command only affects new windows.
 Clients omitting `history_lines` retain the original limit. Captures include
 plain and styled text from one snapshot, and exact `has_more` metadata from the
 same tmux invocation. That invocation also reads the foreground process for the

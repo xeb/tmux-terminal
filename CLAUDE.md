@@ -50,18 +50,39 @@ build: `make stop`, copy `target/release/tmux-terminal`, `static/` and
 `scripts/` into `~/bin/tmux-terminal/`, then `make start`. Verify with
 `curl -s -o /dev/null -w '%{http_code}' http://localhost:5533/api/windows`.
 
+## Intern iOS App (Terminal Mode Parity)
+
+The `intern` iOS app (`~/p/intern/mobileapp`) includes a native `tmux-terminal`
+view (`~/p/intern/mobileapp/app/tmux/` and `~/p/intern/mobileapp/src/tmux/`),
+proxied through `internd` (`~/p/intern/src/tmux_proxy/`). When making UI or
+feature changes to `tmux-terminal`, keep the `intern` iOS terminal view in sync
+and ship an OTA update:
+
+```bash
+cd ~/p/intern/mobileapp
+npm run test:tmux
+npx tsc --noEmit
+eas update --channel production --environment production --message "<summary>"
+```
+
 ## Key Implementation Details
 
-- The black CLI badge opens the current session’s model/effort picker via
-  `POST /api/session-model` (`src/session_model.rs`, `static/session-model.js`).
-  It reads live CLI menus; Eunice uses pane-local tmux metadata. See
-  `docs/session-model-picker.md` for protocol, version and recovery details.
+- The black CLI badge opens a session dropdown via `POST /api/session-model`
+  (`src/session_model.rs`, `static/session-model.js`) with **Model & effort**,
+  **Change runtime** (`action: "change_runtime"`, which exits the idle CLI in
+  place and launches `agy`, `claude`, or `pi`), and on Claude or Pi
+  sessions **Restart session** (`action: "restart"`, which exits Claude/Pi and
+  relaunches `claude --yolo --resume <SESSION_ID>` or
+  `pi --tui-mode regular --approve --session-id <SESSION_ID>`).
+  It reads live CLI menus; Eunice and Pi use pane-local tmux metadata/buffers
+  published by their extensions. See `docs/session-model-picker.md` for
+  protocol, version and recovery details.
 - Working/waiting tags precede the badge; keep Menu anchored at the right edge.
 
-- New windows pick an agent (`claude`, `codex`, `agy`, `eunice`) and a tmux
-  session in the new-window modal. Each agent launches with approvals bypassed
-  (`Agent::command` in `src/main.rs`); the modal shows the exact command.
-  A missing `agent` field means Codex, so older clients keep working.
+- New windows pick an agent (`agy`, `claude`, `pi`; legacy `codex`, `eunice`,
+  `hermes`, and `heretic` are disabled for new windows) in the new-window modal.
+  Each agent launches with approvals bypassed (`Agent::command` in `src/main.rs`);
+  the modal shows the exact command.
 - With EUNICE selected, a MODEL button opens a type-to-filter list inside the
   modal, fed by `GET /api/eunice-models`, which runs `eunice --list-models`
   through an interactive shell so it sees the same API keys the window will.
@@ -73,10 +94,11 @@ build: `make stop`, copy `target/release/tmux-terminal`, `static/` and
   and `GEMINI.md` symlinks to it. Existing files or symlinks are never replaced.
 - Claude, Codex and AGY ask "do you trust this folder?" on first launch in a
   directory; the server answers yes for windows it just created
-  (`auto_accept_trust_prompt`). EUNICE never asks.
-- The working pill and agent badge recognise Claude, Codex, AGY and EUNICE.
-  The parsers live in both `src/main.rs` and `static/app.js` and must stay
-  in step.
+  (`auto_accept_trust_prompt`). EUNICE and Pi (`defaultProjectTrust: "always"`)
+  do not ask.
+- The working pill and agent badge recognise Claude, Codex, AGY, EUNICE, Pi,
+  and legacy Hermes/Heretic panes. The parsers live in both `src/main.rs` and
+  `static/app.js` and must stay in step.
 - Uses `-l` flag with `send-keys` for literal input (prevents escape sequence interpretation)
 - Older clients capture 1000 scrollback lines. The website starts at 200 and
   requests more on scroll, up to 1000, using `history_lines` on `/api/capture`.

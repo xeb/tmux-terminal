@@ -27,6 +27,9 @@ const renameInput = document.getElementById('renameInput');
 const newWindowModal = document.getElementById('newWindowModal');
 const newWindowInput = document.getElementById('newWindowInput');
 const nwSuggest = document.getElementById('nwSuggest');
+const nwCreate = document.getElementById('nwCreate');
+const nwProjectError = document.getElementById('nwProjectError');
+const nwDestination = document.getElementById('nwDestination');
 const killModal = document.getElementById('killModal');
 const killTargetEl = document.getElementById('killTarget');
 const historyModal = document.getElementById('historyModal');
@@ -231,6 +234,9 @@ const EUNICE_TOOL = /^\s*→ [A-Za-z_][\w-]*\s*$/;
 const HERMES_SPINNER = /⌐■-■\s+([A-Za-z_][\w -]*?)\.\.\./;
 const HERMES_ELAPSED = /⏱\s*(\d+s)/;
 const HERMES_TOOL = /calling tool:\s*([A-Za-z_][\w-]*)/;
+const PI_WORKING_BORDER = /^── [\u2800-\u28FF] (.+?) ─{3,}\s*$/;
+const PI_ELAPSED = /^\s*Elapsed (\d+(?:\.\d+)?s)\s*$/;
+const PI_STATUS = /(?:^|\s)(?:\?|\d+(?:\.\d+)?%)\/\d+(?:\.\d+)?[kM]?(?: \(auto\))?(?:\s{2,}\S+|\s*$)/;
 
 function isEuniceFooter(line) {
     return line.includes('↵ send') && line.includes('esc clear');
@@ -267,6 +273,48 @@ function parseEuniceWorking(lines, tail) {
     if (thinking < 0) return null;
     if (tail.slice(thinking + 1).some(isEuniceFooter)) return null;
     return { verb: 'Thinking', meta: '' };
+}
+
+function isPiComposerRule(line) {
+    const t = line.trim();
+    return t.length >= 20 && /^─+$/.test(t);
+}
+
+function isPiStatus(line) {
+    return PI_STATUS.test(line);
+}
+
+function parsePiWorking(tail) {
+    const searchFrom = Math.max(0, tail.length - 10);
+    let offset = -1;
+    let rawVerb = '';
+    for (let i = tail.length - 1; i >= searchFrom; i--) {
+        const m = tail[i].match(PI_WORKING_BORDER);
+        if (m) {
+            offset = i;
+            rawVerb = m[1];
+            break;
+        }
+    }
+    if (offset < 0) return null;
+    const below = tail.slice(offset + 1);
+    if (!below.some(isPiStatus)) return null;
+    if (below.filter(isPiComposerRule).length > 1) return null;
+    const cleaned = rawVerb
+        .trim()
+        .replace(/ \((?:escape|esc) to cancel\)$/, '')
+        .replace(/\.\.\.$/, '')
+        .trim();
+    const verb = cleaned || 'Working';
+    let meta = '';
+    for (let i = offset - 1; i >= Math.max(0, offset - 6); i--) {
+        const m = tail[i].match(PI_ELAPSED);
+        if (m) {
+            meta = m[1];
+            break;
+        }
+    }
+    return { verb, meta };
 }
 
 function isHermesStatus(line) {
@@ -318,6 +366,8 @@ function parseWorking(content) {
     if (agy) return agy;
     const eunice = parseEuniceWorking(lines, tail);
     if (eunice) return eunice;
+    const pi = parsePiWorking(tail);
+    if (pi) return pi;
     const hermes = parseHermesWorking(tail);
     if (hermes) return hermes;
     for (let i = tail.length - 1; i >= 0; i--) {
@@ -341,13 +391,47 @@ function updateWorking(content) {
     return working;
 }
 
-const AGENT_BADGES = { claude: 'CLAUDE', codex: 'CODEX', agy: 'AGY', eunice: 'EUNICE', hermes: 'HERMES' };
-function updateAgentIndicator(agent) {
+const AGENT_BADGES = { claude: 'CLAUDE', codex: 'CODEX', agy: 'AGY', eunice: 'EUNICE', hermes: 'HERMES', heretic: 'HERETIC', pi: 'PI' };
+function hasClaudeUpdateNotice(content) {
+    if (!content) return false;
+    const lines = content.split('\n').filter(line => line.trim() !== '');
+    return lines.slice(Math.max(0, lines.length - 6)).some(line => /\/?restart to (?:update|apply)/i.test(line));
+}
+function updateAgentIndicator(agent, content = '') {
+    if (agentIndicator.dataset.restartingTarget && agentIndicator.dataset.restartingTarget === sessionSelect.value) {
+        const restartLabel = AGENT_BADGES[agentIndicator.dataset.agent] || 'CLI';
+        agentIndicator.hidden = false;
+        agentIndicator.disabled = true;
+        setText(agentIndicator, 'RESTARTING…');
+        agentIndicator.title = `Restarting ${restartLabel} session…`;
+        agentIndicator.setAttribute('aria-label', agentIndicator.title);
+        return;
+    }
+    if (agentIndicator.dataset.switchingTarget && agentIndicator.dataset.switchingTarget === sessionSelect.value) {
+        const destLabel = AGENT_BADGES[agentIndicator.dataset.switchingAgent] || 'CLI';
+        agentIndicator.hidden = false;
+        agentIndicator.disabled = true;
+        setText(agentIndicator, 'SWITCHING…');
+        agentIndicator.title = `Switching runtime to ${destLabel}…`;
+        agentIndicator.setAttribute('aria-label', agentIndicator.title);
+        return;
+    }
+    agentIndicator.disabled = false;
     const label = AGENT_BADGES[agent];
+    agentIndicator.dataset.agent = agent || '';
+    const updateReady = agent === 'claude' && hasClaudeUpdateNotice(content);
+    agentIndicator.dataset.updateReady = updateReady ? 'true' : 'false';
     agentIndicator.hidden = !label;
     if (label) {
         setText(agentIndicator, `${label} ▾`);
-        agentIndicator.title = `Change model and effort for this ${label} session`;
+        agentIndicator.setAttribute('aria-haspopup', 'menu');
+        agentIndicator.title = agent === 'claude'
+            ? (updateReady
+                ? 'Claude session options (update installed — restart to update)'
+                : 'Claude session options: model, runtime, or restart')
+            : agent === 'pi'
+                ? 'Pi session options: model, runtime, or restart'
+                : `${label} session options: model, effort, or change runtime`;
         agentIndicator.setAttribute('aria-label', agentIndicator.title);
     }
 }
@@ -373,7 +457,7 @@ const capturePoller = new AdaptivePoller(async (signal, current) => {
         loadWindows();
         return false;
     }
-    updateAgentIndicator(data.agent || null);
+    updateAgentIndicator(data.agent || null, data.content || '');
     updateQuestionQueue(data.question_queue || null);
     updatePicker(target, data.picker || null);
     const working = updateWorking(data.content);
@@ -1616,7 +1700,7 @@ function computeNwSuggestions() {
         // renderWindowOptions() uses, rather than parsing them back out
         // of option labels — those carry busy/waiting markers.
         const keepTarget = sessionSelect.value || localStorage.getItem('tmux-selected-target');
-        const openNames = new Set(visibleWindows(keepTarget).filter(win => win.host === nwHost && win.session === nwSession).map(win => win.name));
+        const openNames = new Set(visibleWindows(keepTarget).filter(win => win.host === nwHost && win.session === NW_DEFAULT_SESSION).map(win => win.name));
         return projectDirs
             .filter(d => !openNames.has(d.name))
             .slice(0, NW_SUGGEST_COUNT);
@@ -1641,31 +1725,21 @@ function renderNwSuggestions() {
 
     const label = nwTypedValue.trim() ? 'MATCHES' : 'RECENT';
     let html = `<div class="nw-suggest-label">${label}</div>`;
-    // Always render the full slot count: blank rows keep the list a
-    // fixed height so it never jumps as matches come and go.
-    for (let i = 0; i < NW_SUGGEST_COUNT; i++) {
-        const dir = nwSuggestions[i];
-        if (!dir) {
-            // A non-breaking space, not an empty div: the blank row then
-            // has the same line box as a filled one, so the list keeps
-            // its height across any font metrics.
-            html += '<div class="nw-suggest-item empty"><span class="nw-name">&nbsp;</span></div>';
-            continue;
-        }
-        html += `<div class="nw-suggest-item${i === nwActiveIndex ? ' active' : ''}" data-index="${i}">`
-             + `<span class="nw-name">${escapeHtml(dir.name)}</span>`
-             + `<span class="nw-age">${relativeAge(dir.mtime)}</span>`
-             + '</div>';
+    if (nwSuggestions.length === 0) {
+        html += `<div class="nw-suggest-item empty">${nwTypedValue.trim() ? 'NO MATCHING PROJECTS' : 'NO RECENT PROJECTS'}</div>`;
+    } else {
+        nwSuggestions.forEach((dir, i) => {
+            html += `<div class="nw-suggest-item${i === nwActiveIndex ? ' active' : ''}" data-index="${i}" role="option" aria-selected="${i === nwActiveIndex}">`
+                 + `<span class="nw-name">${escapeHtml(dir.name)}</span>`
+                 + `<span class="nw-age">${relativeAge(dir.mtime)}</span>`
+                 + '</div>';
+        });
     }
     nwSuggest.innerHTML = html;
 
     nwSuggest.querySelectorAll('.nw-suggest-item[data-index]').forEach(item => {
-        // mousedown, not click: the input must not lose focus first, or
-        // the on-screen keyboard closes out from under the user.
-        item.addEventListener('mousedown', (e) => {
-            e.preventDefault();
-            applyNwSuggestion(parseInt(item.dataset.index, 10));
-        });
+        item.addEventListener('mousedown', (e) => e.preventDefault());
+        item.addEventListener('click', () => applyNwSuggestion(parseInt(item.dataset.index, 10)));
     });
 }
 
@@ -1677,6 +1751,7 @@ function applyNwSuggestion(index) {
     nwActiveIndex = index;
     newWindowInput.value = dir.name;
     renderNwSuggestions();
+    updateNwCreateState();
     newWindowInput.focus();
 }
 
@@ -1801,33 +1876,17 @@ function handleModalKeydown(e) {
                 if (nwModelCatalog && items.length) pickNwModel(items[nwModelActive].id);
                 return true;
             }
-            if (e.key === 'Tab') {
-                e.preventDefault();
-                closeNwModels(false);
-                if (e.shiftKey) cycleNwSession(1); else cycleNwAgent(1);
-                setTimeout(() => newWindowInput.focus(), 30);
-                return true;
-            }
-            return true; // everything else types into the filter
+            return true;
         }
         if (e.key === 'Escape') { e.preventDefault(); closeNewWindowModal(); return true; }
-        if (e.key === 'ArrowDown') { e.preventDefault(); moveNwActive(1); return true; }
-        if (e.key === 'ArrowUp') { e.preventDefault(); moveNwActive(-1); return true; }
-        if (e.key === 'Tab') {
+        if (e.target === newWindowInput && e.key === 'ArrowDown') { e.preventDefault(); moveNwActive(1); return true; }
+        if (e.target === newWindowInput && e.key === 'ArrowUp') { e.preventDefault(); moveNwActive(-1); return true; }
+        if (e.target === newWindowInput && e.key === 'Enter') {
             e.preventDefault();
-            if (e.shiftKey) cycleNwSession(1); else cycleNwAgent(1);
+            submitNewWindow(newWindowInput.value);
             return true;
         }
-        if (e.key === 'Enter') {
-            e.preventDefault();
-            // Whatever is in the input wins — arrowing onto a suggestion
-            // has already written it there.
-            const name = newWindowInput.value;
-            closeNewWindowModal();
-            submitNewWindow(name);
-            return true;
-        }
-        return true; // consume all keys while the prompt is open
+        return true;
     }
 
     // Handle kill-window confirmation
@@ -1955,16 +2014,17 @@ function handleModalKeydown(e) {
     return false;
 }
 
-// --- New-window agent + session pickers ------------------------------
-// The command per agent is decided server-side (Agent::command in
-// main.rs); this table is the preview shown under the buttons, so the
-// user sees the real flag before pressing Enter. Keep the two in step.
+// --- New-window agent picker ----------------------------------------
+// Legacy launch definitions remain here for existing panes and easy rollback,
+// but product policy permits only Claude, AGY, and Pi in the creation flow.
 const NW_AGENTS = [
-    { id: 'claude', label: 'CLAUDE', command: 'claude --dangerously-skip-permissions' },
-    { id: 'codex',  label: 'CODEX',  command: 'codex --yolo' },
-    { id: 'agy',    label: 'AGY',    command: 'agy --dangerously-skip-permissions' },
-    { id: 'eunice', label: 'EUNICE', command: 'eunice' },
-    { id: 'hermes', label: 'HERMES', command: 'hermes --yolo' },
+    { id: 'agy',     label: 'AGY',     command: 'agy --dangerously-skip-permissions', enabled: true },
+    { id: 'claude',  label: 'CLAUDE',  command: 'claude --dangerously-skip-permissions', enabled: true },
+    { id: 'codex',   label: 'CODEX',   command: 'codex --yolo --no-alt-screen', enabled: false },
+    { id: 'eunice',  label: 'EUNICE',  command: 'eunice', enabled: false },
+    { id: 'hermes',  label: 'HERMES',  command: 'hermes --yolo', enabled: false },
+    { id: 'heretic', label: 'HERETIC', command: 'heretic --yolo', enabled: false },
+    { id: 'pi',      label: 'PI',      command: 'pi --tui-mode regular --approve', enabled: true },
 ];
 const NW_AGENT_KEY = 'tmux-new-window-agent';
 const NW_DEFAULT_SESSION = '0';
@@ -1973,26 +2033,20 @@ const nwAgentPick = document.getElementById('nwAgentPick');
 let nwHost = defaultHost;
 const nwCapabilities = new Map();
 let nwSubmitting = false;
-const nwSessionPick = document.getElementById('nwSessionPick');
-const nwCommand = document.getElementById('nwCommand');
-// The agent is remembered; the session is not. MASTER holds the backend
-// control processes, so it must be a deliberate pick every single time.
-let nwAgent = NW_AGENTS.some(a => a.id === localStorage.getItem(NW_AGENT_KEY))
-    ? localStorage.getItem(NW_AGENT_KEY) : 'codex';
-let nwSession = NW_DEFAULT_SESSION;
+const storedNwAgent = localStorage.getItem(NW_AGENT_KEY);
+let nwAgent = NW_AGENTS.some(a => a.id === storedNwAgent && a.enabled) ? storedNwAgent : 'agy';
 
-// Sessions come from the window list the page already polls: every
-// tmux session has at least one window, so no extra endpoint is needed.
-function nwSessions() {
-    const names = [...new Set(allWindows.filter(w => w.host === nwHost).map(w => w.session))];
-    if (!names.includes(NW_DEFAULT_SESSION)) names.push(NW_DEFAULT_SESSION);
-    names.sort((a, b) => (b === NW_DEFAULT_SESSION) - (a === NW_DEFAULT_SESSION));
-    return names;
+function nwAgentDefinition(id) {
+    return NW_AGENTS.find(a => a.id === id);
 }
 
-function nwDefaultSession(sessions) {
-    if (sessions.includes(NW_DEFAULT_SESSION)) return NW_DEFAULT_SESSION;
-    return sessions.find(s => !s.includes('MASTER')) || sessions[0];
+function nwAgentAvailable(id, host = nwHost) {
+    const agent = nwAgentDefinition(id);
+    return !!agent?.enabled && (!nwCapabilities.has(host) || nwCapabilities.get(host).includes(id));
+}
+
+function nwFallbackAgent(host = nwHost) {
+    return ['agy', 'claude', 'pi'].find(id => nwAgentAvailable(id, host)) || '';
 }
 
 function renderNwPick(container, label, items, selected, onPick) {
@@ -2001,37 +2055,51 @@ function renderNwPick(container, label, items, selected, onPick) {
     tag.className = 'nw-pick-label';
     tag.textContent = label;
     container.appendChild(tag);
-    items.forEach(item => {
+
+    const enabledItems = items.filter(item => !item.productDisabled);
+    const disabledItems = items.filter(item => item.productDisabled);
+    const appendButton = item => {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'menu-btn nw-pick-btn' + (item.id === selected ? ' selected' : '');
+        btn.className = 'menu-btn nw-pick-btn'
+            + (item.id === selected ? ' selected' : '')
+            + (item.productDisabled ? ' product-disabled' : '');
         btn.textContent = item.label;
         btn.setAttribute('role', 'radio');
         btn.setAttribute('aria-checked', String(item.id === selected));
         btn.disabled = !!item.disabled;
-        if (item.disabled) btn.title = `Unavailable on ${hostLabel(nwHost)}`;
-        // mousedown + preventDefault: a click would pull focus off the
-        // name input, and the next keystrokes would go nowhere.
-        btn.addEventListener('mousedown', e => e.preventDefault());
+        if (item.productDisabled) btn.title = 'Disabled for new windows';
+        else if (item.disabled) btn.title = `Not installed on ${hostLabel(nwHost)}`;
         btn.addEventListener('click', () => onPick(item.id));
         container.appendChild(btn);
-    });
+    };
+    enabledItems.forEach(appendButton);
+    if (disabledItems.length) {
+        const disabledLabel = document.createElement('span');
+        disabledLabel.className = 'nw-disabled-label';
+        disabledLabel.textContent = 'DISABLED';
+        container.appendChild(disabledLabel);
+        disabledItems.forEach(appendButton);
+    }
 }
 
 function renderNwPickers() {
     renderNwPick(nwHostPick, 'HOST', hostRegistry.map(h => ({ id: h.id, label: hostLabel(h.id) })), nwHost, setNwHost);
-    const sessions = nwSessions();
-    if (!sessions.includes(nwSession)) nwSession = nwDefaultSession(sessions);
-    renderNwPick(nwAgentPick, 'AGENT', NW_AGENTS.map(a => ({ ...a, disabled: nwCapabilities.has(nwHost) && !nwCapabilities.get(nwHost).includes(a.id) })), nwAgent, setNwAgent);
+    const agents = NW_AGENTS.map(a => ({
+        ...a,
+        productDisabled: !a.enabled,
+        disabled: !a.enabled || (nwCapabilities.has(nwHost) && !nwCapabilities.get(nwHost).includes(a.id)),
+    }));
+    // Disabled product choices and agents missing on this host stay in the
+    // retained definitions, but do not occupy space in the creation UI.
+    renderNwPick(nwAgentPick, 'AGENT', agents.filter(a => !a.disabled), nwAgent, setNwAgent);
     if (nwAgent === 'eunice') {
         nwAgentPick.appendChild(nwModelButton());
     } else if (nwModelsOpen()) {
         closeNwModels();
     }
-    renderNwPick(nwSessionPick, 'SESSION',
-        sessions.map(s => ({ id: s, label: s })), nwSession,
-        (id) => { nwSession = id; renderNwPickers(); renderNwSuggestions(); });
-    nwCommand.textContent = `${hostLabel(nwHost)} › ${nwSession}:  $ ${nwCommandFor(nwAgent)}`;
+    nwDestination.textContent = `${hostLabel(nwHost).toUpperCase()} › SESSION 0 · CREATED IF NEEDED`;
+    updateNwCreateState();
 }
 
 // --- EUNICE model picker ---------------------------------------------
@@ -2176,21 +2244,24 @@ nwModelFilter.addEventListener('input', () => {
 });
 
 function setNwAgent(id) {
-    if (nwCapabilities.has(nwHost) && !nwCapabilities.get(nwHost).includes(id)) return;
+    if (!nwAgentAvailable(id)) return;
     nwAgent = id;
     localStorage.setItem(`${NW_AGENT_KEY}:${nwHost}`, id);
     if (nwHost === defaultHost) localStorage.setItem(NW_AGENT_KEY, id);
+    nwProjectError.textContent = '';
     renderNwPickers();
 }
 
 async function setNwHost(id) {
     nwHost = id;
-    nwAgent = localStorage.getItem(`${NW_AGENT_KEY}:${id}`) || localStorage.getItem(NW_AGENT_KEY) || 'codex';
-    nwSession = nwDefaultSession(nwSessions());
+    const remembered = localStorage.getItem(`${NW_AGENT_KEY}:${id}`) || localStorage.getItem(NW_AGENT_KEY);
+    nwAgent = nwAgentDefinition(remembered)?.enabled ? remembered : 'agy';
+    if (nwCapabilities.has(id) && !nwAgentAvailable(nwAgent, id)) nwAgent = nwFallbackAgent(id);
     projectDirs = [];
     nwModelCatalog = null;
     nwModel = localStorage.getItem(`${NW_MODEL_KEY}:${id}`) || (id === defaultHost ? localStorage.getItem(NW_MODEL_KEY) : '') || '';
     nwModels.hidden = true;
+    nwProjectError.textContent = '';
     renderNwPickers();
     renderNwSuggestions();
     loadProjectDirs();
@@ -2199,44 +2270,57 @@ async function setNwHost(id) {
         const data = await response.json();
         if (response.ok && Array.isArray(data.agents)) nwCapabilities.set(id, data.agents);
         if (nwHost !== id) return;
-        if (nwCapabilities.has(id) && !nwCapabilities.get(id).includes(nwAgent)) {
-            nwAgent = nwCapabilities.get(id).includes('codex') ? 'codex' : nwCapabilities.get(id)[0] || 'codex';
-        }
+        if (!nwAgentAvailable(nwAgent, id)) nwAgent = nwFallbackAgent(id);
+        if (!nwAgent) nwProjectError.textContent = 'CLAUDE, AGY, AND PI ARE UNAVAILABLE ON THIS HOST';
         renderNwPickers();
-    } catch (_) { /* Creation reports the host's connection error. */ }
+    } catch (_) {
+        if (nwHost !== id) return;
+        nwCapabilities.set(id, []);
+        nwAgent = '';
+        nwProjectError.textContent = 'COULD NOT CHECK AGENTS ON THIS HOST';
+        renderNwPickers();
+    }
 }
 
-function cycleNwAgent(delta) {
-    const agents = NW_AGENTS.filter(a => !nwCapabilities.has(nwHost) || nwCapabilities.get(nwHost).includes(a.id));
-    if (!agents.length) return;
-    const i = Math.max(0, agents.findIndex(a => a.id === nwAgent));
-    setNwAgent(agents[(i + delta + agents.length) % agents.length].id);
+function nwNameError(raw, includeEmpty = false) {
+    const name = (raw || '').trim();
+    if (!name) return includeEmpty ? 'ENTER A PROJECT NAME' : '';
+    if (name.startsWith('-')) return 'PROJECT NAMES CANNOT BEGIN WITH A HYPHEN';
+    if (name === '.' || name === '..' || !NEW_WINDOW_NAME_RE.test(name)) {
+        return 'USE ONLY LETTERS, NUMBERS, DOT, UNDERSCORE, AND HYPHEN';
+    }
+    return '';
 }
 
-function cycleNwSession(delta) {
-    const sessions = nwSessions();
-    const i = Math.max(0, sessions.indexOf(nwSession));
-    nwSession = sessions[(i + delta + sessions.length) % sessions.length];
-    renderNwPickers();
+function updateNwCreateState(showValidation = false) {
+    const error = nwNameError(newWindowInput.value, showValidation);
+    if (showValidation || newWindowInput.value.trim()) nwProjectError.textContent = error;
+    const capabilitiesReady = nwCapabilities.has(nwHost);
+    nwCreate.disabled = nwSubmitting || !capabilitiesReady || !nwAgentAvailable(nwAgent) || !!error || !newWindowInput.value.trim();
+    nwCreate.textContent = nwSubmitting ? 'CREATING…' : 'CREATE WINDOW';
 }
 
 function createNewWindow() {
-    setNwHost(defaultHost);
     newWindowInput.value = '';
     nwTypedValue = '';
     nwActiveIndex = -1;
-    nwSession = nwDefaultSession(nwSessions());
     nwModels.hidden = true;
-    renderNwPickers();
+    nwProjectError.textContent = '';
     newWindowModal.classList.add('show');
-    // Render immediately from the previous fetch so the list is never
-    // blank, then refresh — mtimes move while the page stays open.
+    setNwHost(defaultHost);
     renderNwSuggestions();
-    // Keep focus inside the tap/click handler so iOS can open the keyboard.
-    newWindowInput.focus({ preventScroll: true });
+    updateNwCreateState();
+    // On phones, opening the dialog should not immediately cover its choices
+    // and recent projects with the software keyboard.
+    if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
+        newWindowInput.focus({ preventScroll: true });
+    } else {
+        document.getElementById('nwClose').focus({ preventScroll: true });
+    }
 }
 
-function closeNewWindowModal() {
+function closeNewWindowModal(force = false) {
+    if (nwSubmitting && !force) return;
     newWindowModal.classList.remove('show');
     nwModels.hidden = true;
     focusCommandInput();
@@ -2245,52 +2329,59 @@ function closeNewWindowModal() {
 const NEW_WINDOW_NAME_RE = /^[A-Za-z0-9._-]+$/;
 async function submitNewWindow(name) {
     if (nwSubmitting) return;
-    const host = nwHost, agent = nwAgent, session = nwSession, model = nwModel;
-    if (nwCapabilities.has(host) && !nwCapabilities.get(host).includes(agent)) { showStatus('AGENT UNAVAILABLE ON ' + host, 'error'); return; }
+    const host = nwHost, agent = nwAgent;
     name = (name || '').trim();
-    if (!name || !NEW_WINDOW_NAME_RE.test(name) || name.startsWith('-') || name === '.' || name === '..') {
-        showStatus('INVALID NAME', 'error');
-        newWindowModal.classList.add('show');
-        nwActiveIndex = -1;
-        nwTypedValue = name;
-        setTimeout(() => {
-            newWindowInput.value = name;
-            newWindowInput.focus();
-            renderNwSuggestions();
-        }, 50);
+    newWindowInput.value = name;
+    const validationError = nwNameError(name, true);
+    if (validationError) {
+        nwProjectError.textContent = validationError;
+        updateNwCreateState(true);
+        newWindowInput.focus();
+        return;
+    }
+    if (!nwCapabilities.has(host) || !nwAgentAvailable(agent, host)) {
+        nwProjectError.textContent = 'CHOOSE AN AVAILABLE CLAUDE, AGY, OR PI AGENT';
+        updateNwCreateState();
         return;
     }
     nwSubmitting = true;
+    updateNwCreateState();
+    newWindowModal.querySelectorAll('.nw-pick-btn, #newWindowInput, #nwCancel, #nwClose').forEach(control => {
+        control.disabled = true;
+    });
     try {
         const response = await hostFetch('/api/new-window-named', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                name, agent, session,
-                model: agent === 'eunice' && model ? model : undefined,
-            }),
+            body: JSON.stringify({ name, agent }),
         }, host);
         const data = await response.json();
         if (data.success && data.target) {
-            // Select the new/switched window. Persist the target and blank the
-            // live selection BEFORE re-rendering so renderWindowOptions()'s
-            // keepTarget (= sessionSelect.value || savedTarget) falls through to
-            // the new target. Otherwise a MASTER-named new window is filtered out
-            // and the plain `sessionSelect.value = target` assignment no-ops.
             pendingWindowSelection = windowKey(host, data);
             localStorage.setItem('tmux-selected-target', pendingWindowSelection);
             sessionSelect.value = '';
+            closeNewWindowModal(true);
             await loadWindows(host);
             pendingWindowSelection = '';
             const agentLabel = (data.agent || nwAgent).toUpperCase();
             showStatus((data.existing ? 'SWITCHED TO ' : `NEW ${agentLabel} WINDOW: `) + name, 'success');
             setTimeout(() => focusCommandInput(), 150);
         } else {
+            nwProjectError.textContent = (data.error || 'WINDOW COULD NOT BE CREATED').toUpperCase();
             showStatus(data.error || 'FAILED TO CREATE WINDOW', 'error');
         }
     } catch (err) {
+        nwProjectError.textContent = 'CONNECTION ERROR — TRY AGAIN';
         showStatus('CONNECTION ERROR', 'error');
-    } finally { nwSubmitting = false; pendingWindowSelection = ''; }
+    } finally {
+        nwSubmitting = false;
+        pendingWindowSelection = '';
+        newWindowModal.querySelectorAll('#newWindowInput, #nwCancel, #nwClose').forEach(control => {
+            control.disabled = false;
+        });
+        if (newWindowModal.classList.contains('show')) renderNwPickers();
+        updateNwCreateState();
+    }
 }
 
 function handlePrefixCommand(key) {
@@ -2543,6 +2634,7 @@ newWindowInput.addEventListener('input', () => {
     nwTypedValue = newWindowInput.value;
     nwActiveIndex = -1;
     renderNwSuggestions();
+    updateNwCreateState();
 });
 
 killModal.addEventListener('click', (e) => {
@@ -2557,6 +2649,9 @@ document.getElementById('killConfirm').addEventListener('click', () => {
 newWindowModal.addEventListener('click', (e) => {
     if (e.target === newWindowModal) closeNewWindowModal();
 });
+document.getElementById('nwClose').addEventListener('click', () => closeNewWindowModal());
+document.getElementById('nwCancel').addEventListener('click', () => closeNewWindowModal());
+nwCreate.addEventListener('click', () => submitNewWindow(newWindowInput.value));
 
 // File viewer modal
 const fileModal = document.getElementById('fileModal');

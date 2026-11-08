@@ -171,8 +171,11 @@ with tempfile.TemporaryDirectory(prefix='tmux-host-tests-') as directory:
         assert request('/api/session-model', {'target':'@1','action':'open'}, 'vade')[0] == 409
         assert len(events('local')) == local_before_model
         assert request('/api/project-dirs', host='vade')[1]['dirs'][0]['name'] == 'shared'
-        code, created = request('/api/new-window-named', {'name':'shared','session':'0','agent':'codex'}, 'vade')
-        assert code == 200 and not created['existing'] and created['target'] == '0:9', created
+        assert request('/api/new-window-named', {'name':'disabled-hermes','agent':'hermes'}, 'vade')[0] == 400
+        assert request('/api/new-window-named', {'name':'disabled-heretic','agent':'heretic'}, 'vade')[0] == 400
+        code, created = request('/api/new-window-named', {'name':'shared','session':'MASTER','agent':'pi'}, 'vade')
+        assert isinstance(created, dict) and code == 200 and not created['existing'] and created['target'] == '0:9', created
+        assert created['session'] == '0'
         remote_project = root/'remote'/'home'/'p'/'shared'
         assert (remote_project/'AGENTS.md').is_symlink() and (remote_project/'GEMINI.md').is_symlink()
         assert not (root/'local'/'home'/'p'/'shared'/'AGENTS.md').exists()
@@ -224,8 +227,16 @@ with tempfile.TemporaryDirectory(prefix='tmux-host-tests-') as directory:
         assert not list((root/'remote'/'work').glob('.tmux-upload-*'))
         remote_state = root/'remote'/'state.json'
         remote_state.write_text(json.dumps([dict(id='@2',target='MASTER:2',name='control',cwd=str(root/'remote'/'work'))]))
-        code, fresh = request('/api/new-window-named', {'name':'fresh-zero','session':'0'}, 'vade')
-        assert code == 200 and fresh['target'] == '0:9', fresh
+        before_create = len(events('remote'))
+        code, anonymous = request('/api/new-window', {'session':'MASTER','agent':'pi'}, 'vade')
+        assert isinstance(anonymous, dict) and code == 200 and anonymous['target'] == '0:9', anonymous
+        assert anonymous['session'] == '0'
+        assert any(a[0] == 'new-session' and a[a.index('-s')+1] == '0' for a in events('remote')[before_create:])
+
+        remote_state.write_text(json.dumps([dict(id='@2',target='MASTER:2',name='control',cwd=str(root/'remote'/'work'))]))
+        code, fresh = request('/api/new-window-named', {'name':'fresh-zero','session':'MASTER','agent':'agy'}, 'vade')
+        assert isinstance(fresh, dict) and code == 200 and fresh['target'] == '0:9', fresh
+        assert fresh['session'] == '0'
         assert any(a[0] == 'new-session' and a[a.index('-s')+1] == '0' for a in events('remote'))
         print('Multi-host HTTP, SSH routing, independent projects, uploads, previews, and outage checks passed')
     finally:

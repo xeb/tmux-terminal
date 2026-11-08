@@ -45,8 +45,8 @@ Hermes Agent is an autonomous, open-source AI agent harness built by Nous Resear
 - **Workspace Tracking:** `~/p/hermes/AGENTS.md`.
 
 ### 1.3 Active Model & Blue Credential Architecture
-- **Inference Provider:** OpenRouter (`openrouter`), endpoint `https://openrouter.ai/api/v1`.
-- **Registered Model:** `z-ai/glm-5.3-flash` (`default: z-ai/glm-5.3-flash` in `~/.hermes/config.yaml`).
+- **Inference Provider:** Abliteration AI (`abliteration`), endpoint `https://api.abliteration.ai/v1` (OpenRouter remains configured via `OPENROUTER_API_KEY`).
+- **Registered Model:** `abliterated-model-large-v2` (`default: abliterated-model-large-v2` in `~/.hermes/config.yaml`).
 - **Credential Storage:** Blue TPM2 systemd credential encrypted to the host's TPM:
   `/home/xeb/.config/blue/credentials/openrouter-tmux-not-invented-here.cred`.
 - **Credential Resolution:** Resolved dynamically into process memory at Hermes startup using the `secrets.command` helper in `~/.hermes/config.yaml`:

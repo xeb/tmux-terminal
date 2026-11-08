@@ -146,6 +146,32 @@ fn is_footer(line: &str) -> bool {
     t.contains("to navigate") && (t.contains("Enter to select") || t.contains("Enter to confirm"))
 }
 
+fn is_pi_status_line(line: &str) -> bool {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?:^|\s)(?:\?|\d+(?:\.\d+)?%)/\d+(?:\.\d+)?[kM]?(?: \(auto\))?(?:\s{2,}\S+|\s*$)",
+        )
+        .expect("static regex")
+    });
+    re.is_match(line)
+}
+
+/// Pi keeps its status footer (`<pwd>` + `<context% / model>`) pinned below
+/// custom `ctx.ui.custom()` dialogs. Strip that live footer only when the
+/// dialog's navigation footer sits immediately above it.
+fn trim_pi_footer(all: &[&str], end: usize) -> usize {
+    for status_offset in [1usize, 2] {
+        if end > status_offset + 1 && is_pi_status_line(all[end - status_offset]) {
+            let candidate_end = end - status_offset - 1;
+            if candidate_end > 0 && is_footer(all[candidate_end - 1]) {
+                return candidate_end;
+            }
+        }
+    }
+    end
+}
+
 /// Split a line into indent, cursor marker, optional `N.`, and the remaining text.
 /// Returns `None` for blank lines.
 fn scan_row(line: &str) -> Option<Row> {
@@ -345,6 +371,7 @@ fn parse_claude_dialog(pane: &str) -> Option<Picker> {
     while end > 0 && all[end - 1].trim().is_empty() {
         end -= 1;
     }
+    end = trim_pi_footer(&all, end);
     if end == 0 {
         return None;
     }
@@ -826,6 +853,7 @@ pub fn awaiting_typed_reply(pane: &str) -> bool {
     while end > 0 && all[end - 1].trim().is_empty() {
         end -= 1;
     }
+    end = trim_pi_footer(&all, end);
     if end == 0 || !is_footer(all[end - 1]) {
         return false;
     }
@@ -1216,6 +1244,68 @@ mod tests {
         assert!(is_input_row(&multi_variant));
         assert!(is_input_row(&chat));
         assert!(!is_input_row(&real));
+    }
+
+    #[test]
+    fn parses_pi_question_dialog_above_pi_status_footer_and_detects_edit_mode() {
+        let selection = "\
+────────────────────────────────────────────────────────────
+ ☐ Database
+
+Which database engine should we use for local storage?
+
+❯ 1. SQLite
+     Single-file embedded database with zero daemon setup.
+  2. PostgreSQL
+     Full client-server relational database.
+  3. Type something.
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+~/p/tmux (master)
+0.0%/1.0M (auto)          (abliteration) abliterated-model-large-v2 • medium
+
+";
+        let p = parse(selection).expect("Pi question dialog must parse above Pi footer");
+        assert_eq!(p.header.as_deref(), Some("Database"));
+        assert_eq!(p.question, "Which database engine should we use for local storage?");
+        assert_eq!(p.cursor, 0);
+        assert_eq!(p.options.len(), 3);
+        assert_eq!(p.options[0].label, "SQLite");
+        assert_eq!(
+            p.options[0].description.as_deref(),
+            Some("Single-file embedded database with zero daemon setup.")
+        );
+        assert!(is_input_row(&p.options[2]));
+        assert!(!awaiting_typed_reply(selection));
+
+        // Entering "Type something." removes the `❯` cursor and opens the inline editor.
+        let edit_mode = "\
+────────────────────────────────────────────────────────────
+ ☐ Database
+
+Which database engine should we use for local storage?
+
+  1. SQLite
+     Single-file embedded database with zero daemon setup.
+  2. PostgreSQL
+     Full client-server relational database.
+  3. Type something.
+
+   DuckDB
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+~/p/tmux (master)
+0.0%/1.0M (auto)          (abliteration) abliterated-model-large-v2 • medium
+";
+        assert!(parse(edit_mode).is_none());
+        assert!(awaiting_typed_reply(edit_mode));
+
+        // Once answered, Pi redraws its composer below the transcript; stale prompts fail closed.
+        let answered = format!(
+            "{selection}────────────────────────────────────────────────────────────\n\n────────────────────────────────────────────────────────────\n~/p/tmux (master)\n0.4%/1.0M (auto)          (abliteration) abliterated-model-large-v2 • medium\n"
+        );
+        assert!(parse(&answered).is_none());
+        assert!(!awaiting_typed_reply(&answered));
     }
 }
 

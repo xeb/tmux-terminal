@@ -274,6 +274,27 @@ for (const engine of ['chromium', 'webkit']) {
         assert.ok(render.inheritedColor);
         assert.ok(render.escaped && render.cleared);
 
+        // An earlier tmux capture supplies a different incoming ANSI state
+        // for the first row. Its replacement must not lose the scroll anchor.
+        const ansiPrepend = await page.evaluate(() => {
+            terminalRenderer.reset();
+            const lines = Array.from({ length: 200 }, (_, i) => `\x1b[0mhistory row ${i}`);
+            terminalRenderer.render(lines.join('\n'), true);
+            outputContent.scrollTop = 0;
+            const replaced = outputContent.children[0];
+            const survivor = outputContent.children[1];
+            const before = survivor.getBoundingClientRect().top;
+            terminalRenderer.render('\x1b[31molder colored output\n' + lines.join('\n'));
+            return {
+                replaced: !replaced.isConnected,
+                drift: Math.abs(survivor.getBoundingClientRect().top - before),
+                scrollTop: outputContent.scrollTop,
+            };
+        });
+        assert.ok(ansiPrepend.replaced);
+        assert.ok(ansiPrepend.drift < 2, JSON.stringify(ansiPrepend));
+        assert.ok(ansiPrepend.scrollTop > 0, JSON.stringify(ansiPrepend));
+
         // Simulate WebKit's visual viewport shrinking/panning independently of
         // the layout viewport, which desktop device emulation doesn't do.
         await page.evaluate(() => {

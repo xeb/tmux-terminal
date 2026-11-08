@@ -988,31 +988,94 @@ body {
     font-weight: 700;
 }
 
-/* New-window autocomplete. The suggestion list hangs BELOW the modal
-   box instead of living inside it: the overlay centres its child, so
-   growing the box would push the input upward every time the list
-   changed size. Absolute positioning keeps the modal — and the input
-   the user is typing into — exactly where it has always been. */
+/* New-window dialog: fixed header/footer with a scrolling body keeps the
+   primary action reachable above an iOS keyboard. */
 .new-window-modal {
     position: relative;
+    width: min(36rem, 100%);
+    max-height: 100%;
+    overflow: hidden !important;
 }
 
-/* Agent and session pickers. Segmented buttons instead of dropdowns:
-   one tap on a phone, one Tab on a keyboard, and the whole set is
-   visible so nothing hides behind a closed select. */
+.nw-header {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-shrink: 0;
+}
+
+.nw-shortcut {
+    font-size: 0.6rem;
+    font-weight: 400;
+    color: var(--matrix-dim);
+}
+
+.nw-close {
+    margin: -0.55rem -0.75rem -0.55rem auto;
+    width: 44px;
+    height: 44px;
+    border: 0;
+    background: transparent;
+    color: var(--matrix-green);
+    font: 1.15rem 'IBM Plex Mono', monospace;
+    cursor: pointer;
+}
+
+.nw-body {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.nw-destination {
+    padding: 0.65rem 1rem 0;
+    color: var(--matrix-dim);
+    font-size: 0.62rem;
+    letter-spacing: 0.06em;
+}
+
+/* Host and agent choices stay visible and use phone-sized tap targets. */
 .nw-pick {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.4rem;
-    padding: 0.6rem 1rem 0;
+    gap: 0.45rem;
+    padding: 0.65rem 1rem 0;
 }
 
-.nw-pick-label {
+.nw-pick-label,
+.nw-disabled-label,
+.nw-field-label {
     min-width: 3.4rem;
     font-size: 0.6rem;
     letter-spacing: 0.08em;
     color: var(--matrix-dim);
+}
+
+.nw-pick-btn {
+    min-height: 44px;
+}
+
+.nw-agent-pick .nw-pick-label {
+    flex-basis: 100%;
+}
+
+.nw-agent-pick .nw-pick-btn:not(.product-disabled) {
+    flex: 1 1 calc(50% - 0.25rem);
+}
+
+.nw-disabled-label {
+    flex-basis: 100%;
+    margin-top: 0.15rem;
+}
+
+.nw-agent-pick .product-disabled {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 34px;
+    padding: 5px 7px;
+    font-size: 0.62rem;
+    text-decoration: line-through;
 }
 
 .nw-pick-btn.selected,
@@ -1023,20 +1086,62 @@ body {
 }
 
 .nw-pick-btn:disabled {
-    opacity: 0.4;
+    opacity: 0.58;
     cursor: not-allowed;
 }
 
-/* The exact command the server will type into the new window, so the
-   flag behind each button is never a surprise. */
-.nw-cmd {
-    padding: 0.5rem 1rem 0.6rem;
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 0.65rem;
+.nw-project-field {
+    padding-top: 0.85rem;
+}
+
+.nw-field-label {
+    display: block;
+    padding: 0 1rem 0.35rem;
+}
+
+.nw-project-field .rename-input {
+    width: 100%;
+}
+
+.nw-project-help,
+.nw-project-error {
+    min-height: 1.1rem;
+    padding: 0.3rem 1rem 0;
+    font-size: 0.6rem;
     color: var(--matrix-dim);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+}
+
+.nw-project-error {
+    padding-top: 0;
+    color: var(--matrix-green);
+    font-weight: 700;
+}
+
+.nw-footer {
+    display: flex;
+    gap: 0.5rem;
+    padding: 0.75rem 1rem max(0.75rem, env(safe-area-inset-bottom));
+    border-top: 1px solid var(--matrix-dim);
+    background: var(--terminal-bg);
+    flex-shrink: 0;
+}
+
+.nw-footer .menu-btn {
+    min-height: 44px;
+}
+
+.nw-cancel {
+    flex: 0 0 auto;
+}
+
+.nw-create {
+    flex: 1;
+    font-weight: 700;
+}
+
+.nw-create:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
 }
 
 /* EUNICE model picker. A MODEL button at the end of the agent row opens
@@ -1107,14 +1212,12 @@ body {
 }
 
 .nw-suggest {
-    position: absolute;
-    top: 100%;
-    left: 0;
-    right: 0;
+    position: static;
+    margin-top: 0.45rem;
+    border-top: 1px solid var(--matrix-dim);
+    max-height: 14rem;
+    overflow-y: auto;
     background: var(--terminal-bg);
-    border: 1px solid var(--matrix-green);
-    border-top: none;
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
 }
 
 .nw-suggest-label {
@@ -1883,3 +1986,73 @@ body {
 
 .compact-viewport .picker-hint { display: none; }
 .compact-viewport .picker-q { max-height: 2.4em; font-size: .75rem; }
+
+/* With an on-screen keyboard, preserve the actual task: choose an agent,
+   name the project, pick a suggestion, and submit. Host/session context and
+   disabled rows remain available before editing and return when the keyboard closes. */
+.compact-viewport .new-window-modal .nw-destination,
+.compact-viewport .new-window-modal #nwHostPick,
+.compact-viewport .new-window-modal .nw-disabled-label,
+.compact-viewport .new-window-modal .product-disabled,
+.compact-viewport .new-window-modal .nw-project-help,
+.compact-viewport .new-window-modal .nw-project-error:empty {
+    display: none;
+}
+.compact-viewport .new-window-modal .nw-header {
+    padding: 0.4rem 0.75rem;
+}
+.compact-viewport .new-window-modal .nw-close {
+    width: 36px;
+    height: 36px;
+    margin: -0.4rem -0.5rem -0.4rem auto;
+}
+.compact-viewport .new-window-modal .nw-body {
+    display: flex;
+    flex-direction: column;
+}
+.compact-viewport .new-window-modal .nw-pick {
+    padding: 0.35rem 0.75rem 0;
+    gap: 0.35rem;
+    flex-shrink: 0;
+}
+.compact-viewport .new-window-modal .nw-agent-pick .nw-pick-label {
+    flex-basis: auto;
+    min-width: auto;
+}
+.compact-viewport .new-window-modal .nw-agent-pick .nw-pick-btn:not(.product-disabled) {
+    flex: 1 1 0;
+    min-height: 34px;
+    padding: 4px 8px;
+}
+.compact-viewport .new-window-modal .nw-project-field {
+    padding-top: 0.35rem;
+    flex-shrink: 0;
+}
+.compact-viewport .new-window-modal .nw-field-label {
+    padding: 0 0.75rem 0.15rem;
+}
+.compact-viewport .new-window-modal .nw-project-field .rename-input {
+    padding: 0.4rem 0.75rem;
+}
+.compact-viewport .new-window-modal .nw-project-error {
+    min-height: 0;
+    padding: 0.2rem 0.75rem 0;
+}
+.compact-viewport .new-window-modal .nw-suggest {
+    margin-top: 0.2rem;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+.compact-viewport .new-window-modal .nw-suggest-label {
+    padding: 0.2rem 0.75rem 0.1rem;
+}
+.compact-viewport .new-window-modal .nw-suggest-item {
+    padding: 0.3rem 0.75rem;
+    font-size: 0.8rem;
+}
+.compact-viewport .new-window-modal .nw-footer {
+    padding: 0.4rem 0.75rem max(0.4rem, env(safe-area-inset-bottom));
+}
+.compact-viewport .new-window-modal .nw-footer .menu-btn {
+    min-height: 36px;
+}

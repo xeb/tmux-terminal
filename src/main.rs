@@ -1,6 +1,7 @@
 mod hosts;
 mod picker;
 mod session_model;
+mod openrouter;
 mod web_assets;
 
 use axum::{
@@ -64,6 +65,22 @@ enum AgentKind {
     Agy,
     Eunice,
     Hermes,
+    Heretic,
+    Pi,
+}
+
+impl AgentKind {
+    fn label(self) -> &'static str {
+        match self {
+            AgentKind::Claude => "Claude",
+            AgentKind::Codex => "Codex",
+            AgentKind::Agy => "AGY",
+            AgentKind::Eunice => "Eunice",
+            AgentKind::Hermes => "Hermes",
+            AgentKind::Heretic => "Heretic",
+            AgentKind::Pi => "Pi",
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -99,11 +116,21 @@ fn detect_running_agent(pane: &str, command: &str) -> Option<AgentKind> {
         "claude" => Some(AgentKind::Claude),
         "agy" => Some(AgentKind::Agy),
         "eunice" => Some(AgentKind::Eunice),
-        "hermes" => Some(AgentKind::Hermes),
+        "pi" => Some(AgentKind::Pi),
+        "heretic" => Some(AgentKind::Heretic),
+        "hermes" => Some(if has_live_heretic_ui(pane) {
+            AgentKind::Heretic
+        } else {
+            AgentKind::Hermes
+        }),
         // Interpreter names need a matching UI, never just a process name.
+        "python" | "python3" if has_live_heretic_ui(pane) => Some(AgentKind::Heretic),
         "python" | "python3" if has_live_hermes_ui(pane) => Some(AgentKind::Hermes),
         "node" => detect_agent(pane).filter(|agent| {
-            matches!(agent, AgentKind::Codex | AgentKind::Claude | AgentKind::Agy)
+            matches!(
+                agent,
+                AgentKind::Codex | AgentKind::Claude | AgentKind::Agy | AgentKind::Pi
+            )
         }),
         _ => None,
     }
@@ -134,6 +161,12 @@ fn detect_agent(pane: &str) -> Option<AgentKind> {
     if tail.iter().any(|line| is_eunice_marker(line)) {
         return Some(AgentKind::Eunice);
     }
+    if has_live_pi_ui(pane) {
+        return Some(AgentKind::Pi);
+    }
+    if has_live_heretic_ui(pane) {
+        return Some(AgentKind::Heretic);
+    }
     if has_live_hermes_ui(pane) {
         return Some(AgentKind::Hermes);
     }
@@ -147,7 +180,9 @@ fn detect_agent(pane: &str) -> Option<AgentKind> {
         return match menu.agent.as_str() {
             "claude" => Some(AgentKind::Claude), "codex" => Some(AgentKind::Codex),
             "agy" => Some(AgentKind::Agy), "eunice" => Some(AgentKind::Eunice),
-            "hermes" => Some(AgentKind::Hermes), _ => None,
+            "hermes" => Some(AgentKind::Hermes), "heretic" => Some(AgentKind::Heretic),
+            "pi" => Some(AgentKind::Pi),
+            _ => None,
         };
     }
     None
@@ -214,6 +249,36 @@ fn has_live_hermes_ui(pane: &str) -> bool {
     }) || session_model::parse(pane).is_some_and(|menu| menu.agent == "hermes")
 }
 
+fn has_live_heretic_ui(pane: &str) -> bool {
+    if !has_live_hermes_ui(pane) {
+        return false;
+    }
+    if let Some(status) = pane
+        .lines()
+        .rev()
+        .take(80)
+        .find(|line| is_hermes_status(line))
+    {
+        return is_heretic_status(status);
+    }
+    pane.lines().rev().take(80).any(|line| {
+        let trimmed = line.trim().trim_matches(['│', ' ']);
+        trimmed.starts_with("Current: heretic")
+            || trimmed.starts_with("heretic · ")
+            || trimmed.starts_with("heretic:latest · ")
+    })
+}
+
+fn is_heretic_status(line: &str) -> bool {
+    line.trim_start().strip_prefix("☤ ").is_some_and(|rest| {
+        let model = rest.split_whitespace().next().unwrap_or("");
+        model.eq_ignore_ascii_case("heretic")
+            || model
+                .get(..8)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("heretic:"))
+    })
+}
+
 fn is_hermes_status(line: &str) -> bool {
     // Context changes from "ctx --" to token counts after the first turn.
     // The status prefix stays stable; the busy composer also starts with ☤
@@ -222,6 +287,54 @@ fn is_hermes_status(line: &str) -> bool {
         let rest = rest.trim_start();
         !rest.is_empty() && !rest.starts_with('❯')
     })
+}
+
+pub(crate) fn is_pi_composer_rule(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.chars().count() >= 20 && trimmed.chars().all(|c| c == '─')
+}
+
+fn pi_working_border(line: &str) -> Option<&str> {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"^── [\u2800-\u28FF] (.+?) ─{3,}\s*$").expect("static regex")
+    });
+    re.captures(line)
+        .and_then(|caps| caps.get(1).map(|m| m.as_str()))
+}
+
+pub(crate) fn is_pi_status(line: &str) -> bool {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?:^|\s)(?:\?|\d+(?:\.\d+)?%)/\d+(?:\.\d+)?[kM]?(?: \(auto\))?(?:\s{2,}\S+|\s*$)",
+        )
+        .expect("static regex")
+    });
+    re.is_match(line)
+}
+
+pub(crate) fn has_live_pi_ui(pane: &str) -> bool {
+    let non_empty: Vec<&str> = pane.lines().filter(|line| !line.trim().is_empty()).collect();
+    let Some(&bottom) = non_empty.last() else {
+        return false;
+    };
+    let bottom_trimmed = bottom.trim_start();
+    if bottom_trimmed.starts_with("$ ")
+        || bottom_trimmed == "$"
+        || bottom_trimmed.starts_with("% ")
+        || bottom_trimmed.ends_with("$ ")
+    {
+        return false;
+    }
+    let status_tail = &non_empty[non_empty.len().saturating_sub(4)..];
+    if !status_tail.iter().any(|line| is_pi_status(line)) {
+        return false;
+    }
+    let frame_tail = &non_empty[non_empty.len().saturating_sub(30)..];
+    frame_tail
+        .iter()
+        .any(|line| is_pi_composer_rule(line) || pi_working_border(line).is_some())
 }
 
 /// Strip terminal control sequences while preserving every displayed byte.
@@ -878,6 +991,9 @@ fn parse_working(pane: &str) -> Option<(String, String)> {
     if let Some(found) = parse_eunice_working(pane, tail) {
         return Some(found);
     }
+    if let Some(found) = parse_pi_working(tail) {
+        return Some(found);
+    }
     if let Some(found) = parse_hermes_working(tail) {
         return Some(found);
     }
@@ -939,6 +1055,50 @@ fn parse_eunice_working(pane: &str, tail: &[&str]) -> Option<(String, String)> {
         return None;
     }
     Some(("Thinking".to_string(), String::new()))
+}
+
+/// Pi embeds a braille spinner directly into the top composer rule while busy:
+///
+///     ── ⠸ Working ───────────────────────────────────────────────
+///     ── ⠋ Compacting context... (escape to cancel) ──────────────
+///
+/// and replaces that border in place with a plain `────` rule the instant the
+/// turn finishes. When a bash tool runs, `Elapsed 1.5s` sits just above it.
+fn parse_pi_working(tail: &[&str]) -> Option<(String, String)> {
+    static ELAPSED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let elapsed_re = ELAPSED
+        .get_or_init(|| regex::Regex::new(r"^\s*Elapsed (\d+(?:\.\d+)?s)\s*$").expect("static regex"));
+    let search_from = tail.len().saturating_sub(10);
+    let (offset, raw_verb) = tail[search_from..]
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, line)| pi_working_border(line).map(|v| (search_from + i, v)))?;
+    let below = &tail[offset + 1..];
+    if !below.iter().any(|line| is_pi_status(line)) {
+        return None;
+    }
+    if below.iter().filter(|line| is_pi_composer_rule(line)).count() > 1 {
+        return None;
+    }
+    let cleaned = raw_verb
+        .trim()
+        .strip_suffix(" (escape to cancel)")
+        .or_else(|| raw_verb.trim().strip_suffix(" (esc to cancel)"))
+        .unwrap_or_else(|| raw_verb.trim())
+        .trim_end_matches("...")
+        .trim();
+    let verb = if cleaned.is_empty() {
+        "Working".to_string()
+    } else {
+        cleaned.to_string()
+    };
+    let meta = tail[offset.saturating_sub(6)..offset]
+        .iter()
+        .rev()
+        .find_map(|line| elapsed_re.captures(line).map(|caps| caps[1].to_string()))
+        .unwrap_or_default();
+    Some((verb, meta))
 }
 
 /// Hermes replaces its idle composer with an interrupt footer while a turn is
@@ -1335,17 +1495,19 @@ fn validate_window_name(name: &str) -> Result<(), String> {
 
 /// The coding agents a new window can start. Every one launches with approvals
 /// bypassed so the window never sits waiting on a permission prompt:
-/// `claude`/`agy` take `--dangerously-skip-permissions`, `codex` takes its
-/// `--yolo` alias, Hermes also takes `--yolo`, and `eunice` has no approval
-/// prompts at all, so it runs bare.
+/// `claude`/`agy` take `--dangerously-skip-permissions`, `pi` takes
+/// `--tui-mode regular --approve`, `codex`/Hermes/Heretic take `--yolo`, and
+/// `eunice` has no approval prompts at all, so it runs bare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Agent {
     Claude,
-    #[default]
     Codex,
+    #[default]
     Agy,
     Eunice,
     Hermes,
+    Heretic,
+    Pi,
 }
 
 impl Agent {
@@ -1356,6 +1518,8 @@ impl Agent {
             "agy" => Some(Agent::Agy),
             "eunice" => Some(Agent::Eunice),
             "hermes" => Some(Agent::Hermes),
+            "heretic" => Some(Agent::Heretic),
+            "pi" => Some(Agent::Pi),
             _ => None,
         }
     }
@@ -1368,16 +1532,39 @@ impl Agent {
             Agent::Agy => "agy",
             Agent::Eunice => "eunice",
             Agent::Hermes => "hermes",
+            Agent::Heretic => "heretic",
+            Agent::Pi => "pi",
         }
+    }
+
+    fn kind(self) -> AgentKind {
+        match self {
+            Agent::Claude => AgentKind::Claude,
+            Agent::Codex => AgentKind::Codex,
+            Agent::Agy => AgentKind::Agy,
+            Agent::Eunice => AgentKind::Eunice,
+            Agent::Hermes => AgentKind::Hermes,
+            Agent::Heretic => AgentKind::Heretic,
+            Agent::Pi => AgentKind::Pi,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        self.kind().label()
     }
 
     fn command(self) -> &'static str {
         match self {
             Agent::Claude => "claude --dangerously-skip-permissions",
-            Agent::Codex => "codex --yolo",
+            // Fullscreen Codex keeps history inside its TUI, invisible to
+            // capture-pane. Inline mode preserves the site's tmux scrollback.
+            Agent::Codex => "codex --yolo --no-alt-screen",
             Agent::Agy => "agy --dangerously-skip-permissions",
             Agent::Eunice => "eunice",
             Agent::Hermes => "hermes --yolo",
+            Agent::Heretic => "heretic --yolo",
+            // Regular TUI mode preserves native tmux scrollback; --approve bypasses tool prompts.
+            Agent::Pi => "pi --tui-mode regular --approve",
         }
     }
 }
@@ -1546,27 +1733,26 @@ async fn eunice_models() -> impl IntoResponse {
     }
 }
 
-/// An absent or blank `agent` field keeps the historical default, so older
-/// clients (the mobile app) keep getting Codex windows.
+/// A missing agent uses AGY. Legacy launch implementations stay available for
+/// existing panes, but new-window creation is intentionally limited to Claude,
+/// AGY, and Pi.
 fn requested_agent(raw: Option<&str>) -> Result<Agent, String> {
-    match raw.map(str::trim).filter(|s| !s.is_empty()) {
-        None => Ok(Agent::default()),
-        Some(name) => Agent::parse(name).ok_or_else(|| format!("unknown agent: {}", name)),
+    let agent = match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Agent::default(),
+        Some(name) => Agent::parse(name).ok_or_else(|| format!("unknown agent: {}", name))?,
+    };
+    match agent {
+        Agent::Claude | Agent::Agy | Agent::Pi => Ok(agent),
+        _ => Err(format!("agent is disabled for new windows: {}", agent.name())),
     }
 }
 
-/// New windows go to session `0` unless the client says otherwise. The attached
-/// `MASTER` session holds the backend control processes, and tmux would put an
-/// untargeted `new-window` there simply because it is the attached one.
+/// Every user window belongs to session `0`. Ignore legacy client values so an
+/// old or stale UI can never place a user process in MASTER.
 const DEFAULT_SESSION: &str = "0";
 
-fn requested_session(raw: Option<&str>) -> Result<String, String> {
-    match raw.map(str::trim).filter(|s| !s.is_empty()) {
-        None => Ok(DEFAULT_SESSION.to_string()),
-        Some(name) => validate_window_name(name)
-            .map(|()| name.to_string())
-            .map_err(|e| format!("invalid session: {}", e)),
-    }
+fn requested_session(_raw: Option<&str>) -> Result<String, String> {
+    Ok(DEFAULT_SESSION.to_string())
 }
 
 /// `session:` with no window part makes tmux append at the next free index.
@@ -1784,12 +1970,8 @@ async fn new_window(body: Option<Json<NewWindowRequest>>) -> impl IntoResponse {
             );
         }
     };
-    let result = hosts::tmux()
-        .args([
-            "new-window", "-t", &session_target(&session), "-P", "-F",
-            "#{window_id}\t#{session_name}:#{window_index}",
-        ])
-        .output().await;
+    let _creation = lock_host_action(&format!("create-session:{session}")).await;
+    let result = create_window_in_session(&session, None, None).await;
 
     match result {
         Ok(output) => {
@@ -1878,17 +2060,37 @@ struct NewWindowNamedRequest {
     model: Option<String>,
 }
 
-async fn create_project_window(session: &str, dir: &str, name: &str) -> std::io::Result<std::process::Output> {
-    let exists = hosts::tmux().args(["has-session", "-t", &format!("={session}")]).output().await?;
+async fn create_window_in_session(
+    session: &str,
+    dir: Option<&str>,
+    name: Option<&str>,
+) -> std::io::Result<std::process::Output> {
+    let exists = hosts::tmux()
+        .args(["has-session", "-t", &format!("={session}")])
+        .output()
+        .await?;
     let mut command = hosts::tmux();
     if exists.status.success() {
         command.args(["new-window", "-t", &session_target(session)]);
     } else {
-        // The normal session may not exist yet on a newly connected host.
-        // Create it directly in the chosen project, never in MASTER.
+        // A fresh host may only have MASTER. Create the user session directly;
+        // no window creation path is allowed to fall back to the attached one.
         command.args(["new-session", "-d", "-s", session]);
     }
-    command.args(["-c", dir, "-n", name, "-P", "-F", "#{window_id}\t#{session_name}:#{window_index}"]).output().await
+    if let Some(dir) = dir {
+        command.args(["-c", dir]);
+    }
+    if let Some(name) = name {
+        command.args(["-n", name]);
+    }
+    command
+        .args(["-P", "-F", "#{window_id}\t#{session_name}:#{window_index}"])
+        .output()
+        .await
+}
+
+async fn create_project_window(session: &str, dir: &str, name: &str) -> std::io::Result<std::process::Output> {
+    create_window_in_session(session, Some(dir), Some(name)).await
 }
 
 async fn new_window_named(Json(payload): Json<NewWindowNamedRequest>) -> impl IntoResponse {
@@ -2294,13 +2496,97 @@ fn prime_project_dir_cache() {
     cache.refreshing = false;
 }
 
+fn mtime_secs(meta: &std::fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn is_ignored_project_file(name: &str) -> bool {
+    const EXACT: &[&str] = &[
+        ".env",
+        ".DS_Store",
+        "ring-status.json",
+        "lunches.json",
+    ];
+    const PREFIXES: &[&str] = &[
+        ".env.",
+        "snap-",
+        ".live-",
+        ".refresh-",
+        ".tmux-upload-",
+    ];
+    const SUFFIXES: &[&str] = &[
+        ".db",
+        ".db-wal",
+        ".db-shm",
+        ".db-journal",
+        ".sqlite",
+        ".sqlite3",
+        ".log",
+        ".lock",
+        ".pid",
+        ".tmp",
+        ".req",
+    ];
+    EXACT.contains(&name)
+        || PREFIXES.iter().any(|p| name.starts_with(p))
+        || SUFFIXES.iter().any(|s| name.ends_with(s))
+}
+
+/// Estimate when a project was last edited rather than when background daemons
+/// last wrote runtime state into its root directory (e.g. SQLite journals for
+/// `c2.db` or rotating `.env` tokens in `real-inventory`).
+fn project_mtime(dir: &std::path::Path, dir_mtime: u64) -> u64 {
+    let mut best = 0;
+    let mut saw_ignored = false;
+
+    for rel in [".git/logs/HEAD", ".git/index"] {
+        if let Ok(meta) = std::fs::metadata(dir.join(rel)) {
+            best = best.max(mtime_secs(&meta));
+        }
+    }
+
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name == ".git" {
+                continue;
+            }
+            if is_ignored_project_file(&name) {
+                saw_ignored = true;
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_file() {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                best = best.max(mtime_secs(&meta));
+            }
+        }
+    }
+
+    if best > 0 {
+        best
+    } else if saw_ignored {
+        0
+    } else {
+        dir_mtime
+    }
+}
+
 /// Directories under `base` that could serve as a window name, newest first.
 ///
-/// mtime is the "last accessed" proxy: atime is unreliable under relatime and
-/// noatime mounts, while a project directory's mtime moves whenever files are
-/// added or removed in it. Names are held to `validate_window_name` because
-/// the caller turns the pick straight into a tmux window name, and ~/p also
-/// holds loose files and junk like `auth?code=...` that can never be one.
+/// Effective mtime is derived from non-runtime files and `.git` state so
+/// background data writes do not pin idle projects at the top of RECENT.
+/// Names are held to `validate_window_name` because the caller turns the pick
+/// straight into a tmux window name, and ~/p also holds loose files and junk
+/// like `auth?code=...` that can never be one.
 fn collect_project_dirs(base: &std::path::Path) -> Vec<ProjectDir> {
     let entries = match std::fs::read_dir(base) {
         Ok(e) => e,
@@ -2317,16 +2603,12 @@ fn collect_project_dirs(base: &std::path::Path) -> Vec<ProjectDir> {
             // fs::metadata, not entry.metadata(): the latter is an lstat and
             // would drop every symlinked project (~/p/body -> ~/p/health/body).
             // Following also skips dangling links, whose stat just fails.
-            let meta = std::fs::metadata(entry.path()).ok()?;
+            let path = entry.path();
+            let meta = std::fs::metadata(&path).ok()?;
             if !meta.is_dir() {
                 return None;
             }
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
+            let mtime = project_mtime(&path, mtime_secs(&meta));
             Some(ProjectDir { name, mtime })
         })
         .collect();
@@ -3190,6 +3472,7 @@ async fn main() {
         .route("/api/new-window-named", post(new_window_named))
         .route("/api/eunice-models", get(eunice_models))
         .route("/api/session-model", post(session_model::handle))
+        .route("/api/openrouter-rankings", get(openrouter::rankings))
         .route("/api/rename-window", post(rename_window))
         .route("/api/kill-window", post(kill_window))
         .route("/api/project-dirs", get(project_dirs))
@@ -3232,29 +3515,35 @@ mod tests {
     };
 
     #[test]
-    fn a_missing_or_blank_agent_field_means_codex() {
-        assert_eq!(requested_agent(None).unwrap(), Agent::Codex);
-        assert_eq!(requested_agent(Some("  ")).unwrap(), Agent::Codex);
+    fn new_windows_default_to_agy() {
+        assert_eq!(requested_agent(None).unwrap(), Agent::Agy);
+        assert_eq!(requested_agent(Some("  ")).unwrap(), Agent::Agy);
+        assert_eq!(Agent::default(), Agent::Agy);
+    }
+
+    #[test]
+    fn only_claude_agy_and_pi_are_enabled_for_new_windows() {
         assert_eq!(requested_agent(Some("Claude")).unwrap(), Agent::Claude);
+        assert_eq!(requested_agent(Some("AGY")).unwrap(), Agent::Agy);
+        assert_eq!(requested_agent(Some("Pi")).unwrap(), Agent::Pi);
+        for disabled in ["codex", "eunice", "hermes", "heretic"] {
+            assert!(requested_agent(Some(disabled)).is_err(), "{disabled} should be disabled");
+        }
         assert!(requested_agent(Some("vim")).is_err());
     }
 
     // --- agent selection ---
 
     #[test]
-    fn new_windows_default_to_codex() {
-        assert_eq!(Agent::default(), Agent::Codex);
-        assert_eq!(Agent::default().command(), "codex --yolo");
-    }
-
-    #[test]
     fn every_agent_launches_in_yolo_mode() {
         assert_eq!(Agent::Claude.command(), "claude --dangerously-skip-permissions");
-        assert_eq!(Agent::Codex.command(), "codex --yolo");
+        assert_eq!(Agent::Codex.command(), "codex --yolo --no-alt-screen");
         assert_eq!(Agent::Agy.command(), "agy --dangerously-skip-permissions");
         // EUNICE has no approval prompts, so there is nothing to bypass.
         assert_eq!(Agent::Eunice.command(), "eunice");
         assert_eq!(Agent::Hermes.command(), "hermes --yolo");
+        assert_eq!(Agent::Heretic.command(), "heretic --yolo");
+        assert_eq!(Agent::Pi.command(), "pi --tui-mode regular --approve");
     }
 
     #[test]
@@ -3264,13 +3553,15 @@ mod tests {
         assert_eq!(Agent::parse("AGY"), Some(Agent::Agy));
         assert_eq!(Agent::parse(" eunice "), Some(Agent::Eunice));
         assert_eq!(Agent::parse("Hermes"), Some(Agent::Hermes));
+        assert_eq!(Agent::parse("Heretic"), Some(Agent::Heretic));
+        assert_eq!(Agent::parse("Pi"), Some(Agent::Pi));
         assert_eq!(Agent::parse("vim"), None);
         assert_eq!(Agent::parse(""), None);
     }
 
     #[test]
     fn agent_names_round_trip_for_the_client() {
-        for agent in [Agent::Claude, Agent::Codex, Agent::Agy, Agent::Eunice, Agent::Hermes] {
+        for agent in [Agent::Claude, Agent::Codex, Agent::Agy, Agent::Eunice, Agent::Hermes, Agent::Heretic, Agent::Pi] {
             assert_eq!(Agent::parse(agent.name()), Some(agent));
         }
     }
@@ -3334,7 +3625,7 @@ mod tests {
     fn eunice_launches_with_the_chosen_model() {
         assert_eq!(launch_command(Agent::Eunice, Some("hf:gemma4:e4b")), "eunice --model hf:gemma4:e4b");
         assert_eq!(launch_command(Agent::Eunice, None), "eunice");
-        assert_eq!(launch_command(Agent::Codex, None), "codex --yolo");
+        assert_eq!(launch_command(Agent::Codex, None), "codex --yolo --no-alt-screen");
     }
 
     #[test]
@@ -3349,22 +3640,9 @@ mod tests {
     // --- session selection ---
 
     #[test]
-    fn new_windows_default_to_session_zero() {
-        assert_eq!(requested_session(None).unwrap(), "0");
-        assert_eq!(requested_session(Some("")).unwrap(), "0");
-        assert_eq!(requested_session(Some("  ")).unwrap(), "0");
-    }
-
-    #[test]
-    fn accepts_a_named_session() {
-        assert_eq!(requested_session(Some("MASTER")).unwrap(), "MASTER");
-        assert_eq!(requested_session(Some(" 0 ")).unwrap(), "0");
-    }
-
-    #[test]
-    fn rejects_session_names_tmux_would_misparse() {
-        for s in ["a:b", "foo bar", "-x", "a/c", "$(id)"] {
-            assert!(requested_session(Some(s)).is_err(), "should reject {s:?}");
+    fn new_windows_always_use_session_zero() {
+        for requested in [None, Some(""), Some("  "), Some("0"), Some("MASTER"), Some("other"), Some("a:b")] {
+            assert_eq!(requested_session(requested).unwrap(), "0");
         }
     }
 
@@ -3612,6 +3890,8 @@ Antigravity CLI requires permission to read, edit, and execute files here.
         assert_eq!(detect_agent(idle), Some(AgentKind::Hermes));
         let busy = "( •_•)>⌐■-■ mulling... ⏱ 4s\n ☤ ❯ msg=interrupt · /queue · /bg · /steer · Ctrl+C cancel\n";
         assert_eq!(detect_agent(busy), Some(AgentKind::Hermes));
+        let heretic_idle = "Welcome to Hermes Agent! Type your message or /help for commands.\n ☤ heretic:latest │ ctx -- │ 0s │ ⚠ YOLO\n❯ Ask anything\n";
+        assert_eq!(detect_agent(heretic_idle), Some(AgentKind::Heretic));
     }
 
     #[test]
@@ -3628,6 +3908,50 @@ Antigravity CLI requires permission to read, edit, and execute files here.
     }
 
     #[test]
+    fn detects_pi_and_reads_pi_working_until_idle() {
+        let idle = "\
+────────────────────────────────────────────────────────────
+
+────────────────────────────────────────────────────────────
+~/p/tmux (master)
+0.0%/1.0M (auto)          (abliteration) abliterated-model-large-v2 • medium
+";
+        assert_eq!(detect_agent(idle), Some(AgentKind::Pi));
+        assert_eq!(detect_running_agent(idle, "pi"), Some(AgentKind::Pi));
+        assert_eq!(detect_running_agent(idle, "node"), Some(AgentKind::Pi));
+        assert!(parse_working(idle).is_none());
+
+        let busy = "\
+ $ sleep 3
+   Elapsed 2.0s
+── ⠸ Working ───────────────────────────────────────────────
+
+────────────────────────────────────────────────────────────
+~/p/tmux (master)
+↑7.2k ↓47 0.7%/1.0M (auto)  (abliteration) abliterated-model-large-v2 • medium
+";
+        assert_eq!(detect_agent(busy), Some(AgentKind::Pi));
+        assert_eq!(parse_working(busy), Some(("Working".into(), "2.0s".into())));
+
+        let compacting = "\
+── ⠋ Compacting context... (escape to cancel) ──────────────
+
+────────────────────────────────────────────────────────────
+~/p/tmux (master)
+85.2%/200k (auto)           (openrouter) anthropic/claude-sonnet-4.6 • high
+";
+        assert_eq!(
+            parse_working(compacting),
+            Some(("Compacting context".into(), String::new()))
+        );
+
+        // Once Pi returns to its 2-rule idle composer, stale working lines do not stick.
+        assert!(parse_working(&format!("{busy}{idle}")).is_none());
+        // Nor does a shell prompt after Pi exits.
+        assert_eq!(detect_agent(&format!("{idle}$ ")), None);
+    }
+
+    #[test]
     fn detects_codex_without_mistaking_an_ordinary_node_process() {
         let codex = "╭── OpenAI Codex (v0.152.0) ──╮\n\n› Ask Codex to do anything\n";
         assert_eq!(detect_agent(codex), Some(AgentKind::Codex));
@@ -3640,7 +3964,8 @@ Antigravity CLI requires permission to read, edit, and execute files here.
         for (command, expected) in [
             ("codex", Some(AgentKind::Codex)), ("claude", Some(AgentKind::Claude)),
             ("agy", Some(AgentKind::Agy)), ("eunice", Some(AgentKind::Eunice)),
-            ("hermes", Some(AgentKind::Hermes)), ("python", Some(AgentKind::Hermes)),
+            ("hermes", Some(AgentKind::Hermes)), ("heretic", Some(AgentKind::Heretic)),
+            ("python", Some(AgentKind::Hermes)),
             ("python3", Some(AgentKind::Hermes)), ("node", None), ("bash", None), ("", None),
         ] {
             assert_eq!(detect_running_agent(hermes, command), expected, "{command}");
@@ -3862,5 +4187,51 @@ Antigravity CLI requires permission to read, edit, and execute files here.
     fn project_dirs_on_missing_base_is_empty_not_a_panic() {
         let dirs = collect_project_dirs(std::path::Path::new("/nope/does/not/exist"));
         assert!(dirs.is_empty());
+    }
+
+    fn touch_path(path: &std::path::Path, mtime_secs: u64) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, b"x").unwrap();
+        std::process::Command::new("touch")
+            .args(["-m", "-d", &format!("@{}", mtime_secs)])
+            .arg(path)
+            .status()
+            .unwrap();
+    }
+
+    #[test]
+    fn project_dirs_ignores_runtime_data_and_dirty_root_dir_mtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+
+        // Simulate c2: old real edits, fresh SQLite db + fresh root dir mtime.
+        touch_path(&base.join("c2/CLAUDE.md"), 1_700_000_000);
+        touch_path(&base.join("c2/c2.db"), 1_700_999_000);
+        touch_dir(base, "c2", 1_700_999_000);
+
+        // Simulate real-inventory: old real edits, fresh .env + snapshots + root dir mtime.
+        touch_path(&base.join("real-inventory/CLAUDE.md"), 1_690_000_000);
+        touch_path(&base.join("real-inventory/.env"), 1_700_998_000);
+        touch_path(&base.join("real-inventory/snap-Family-Room.jpg"), 1_700_998_000);
+        touch_path(&base.join("real-inventory/ring-status.json"), 1_700_998_000);
+        touch_dir(base, "real-inventory", 1_700_998_000);
+
+        // Simulate a project with a real recent git commit inside src/.
+        touch_path(&base.join("active/CLAUDE.md"), 1_700_001_000);
+        touch_path(&base.join("active/.git/logs/HEAD"), 1_700_500_000);
+        touch_dir(base, "active", 1_700_001_000);
+
+        let dirs = collect_project_dirs(base);
+        let summary: Vec<(&str, u64)> = dirs.iter().map(|d| (d.name.as_str(), d.mtime)).collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("active", 1_700_500_000),
+                ("c2", 1_700_000_000),
+                ("real-inventory", 1_690_000_000),
+            ]
+        );
     }
 }

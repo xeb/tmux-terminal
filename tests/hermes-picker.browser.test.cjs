@@ -27,14 +27,16 @@ test('Hermes native provider/model/effort picker on desktop and mobile', { skip:
             const option = name => modal.getByRole('button', { name, exact: true });
             const enterModels = async () => {
                 await page.locator('#agentIndicator').click();
+                await page.locator('#claudeMenuModel').click();
                 await modal.getByRole('button', { name: /OpenRouter/ }).click();
                 assert.equal(await option('APPLY').isDisabled(), true);
-                await option('z-ai/glm-5.3-flash').click();
+                await modal.getByRole('searchbox', { name: 'Filter models' }).fill('z-ai/glm-5.3-flash');
+                await modal.getByRole('button', { name: /^z-ai\/glm-5\.3-flash(?:\s|#|$)/ }).click();
                 await option('Keep current effort').waitFor();
             };
             await enterModels();
             await option('← BACK').click();
-            await option('z-ai/glm-5.3-flash').click();
+            await modal.getByRole('button', { name: /^z-ai\/glm-5\.3-flash(?:\s|#|$)/ }).click();
             await option('Keep current effort').waitFor();
             // The current choice has a "current" description in its accessible name.
             await modal.getByRole('button', { name: new RegExp(`^${effort}(\\s*current)?$`) }).click();

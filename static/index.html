@@ -211,20 +211,33 @@
         </div>
     </div>
 
-    <div class="modal-overlay" id="newWindowModal">
+    <div class="modal-overlay" id="newWindowModal" role="dialog" aria-modal="true" aria-labelledby="nwTitle">
         <div class="rename-modal new-window-modal">
-            <div class="modal-header">New Window <span style="font-weight:400;font-size:0.65rem;color:var(--matrix-dim)">^B c</span></div>
-            <div class="nw-pick" id="nwHostPick" role="radiogroup" aria-label="Host"></div>
-            <div class="nw-pick" id="nwAgentPick" role="radiogroup" aria-label="Agent"></div>
-            <div class="nw-pick" id="nwSessionPick" role="radiogroup" aria-label="tmux session"></div>
-            <div class="nw-models" id="nwModels" hidden>
-                <input type="text" class="rename-input nw-models-filter" id="nwModelFilter" placeholder="Type to filter models…" autocomplete="off" spellcheck="false" aria-label="Filter models">
-                <div class="nw-models-list" id="nwModelList" role="listbox"></div>
+            <div class="modal-header nw-header">
+                <span id="nwTitle">New Window</span>
+                <span class="nw-shortcut">^B C</span>
+                <button type="button" class="nw-close" id="nwClose" aria-label="Close new window">×</button>
             </div>
-            <div class="nw-cmd" id="nwCommand" aria-live="polite"></div>
-            <input type="text" class="rename-input" id="newWindowInput" placeholder="Project name (a-z, 0-9, . _ -)" autocomplete="off" spellcheck="false">
-            <div class="rename-hint">Enter to create • Tab agent • ⇧Tab session • Esc to cancel</div>
-            <div class="nw-suggest" id="nwSuggest"></div>
+            <div class="nw-body">
+                <div class="nw-destination" id="nwDestination">SESSION 0 <span aria-hidden="true">·</span> CREATED IF NEEDED</div>
+                <div class="nw-pick" id="nwHostPick" role="radiogroup" aria-label="Host"></div>
+                <div class="nw-pick nw-agent-pick" id="nwAgentPick" role="radiogroup" aria-label="Agent"></div>
+                <div class="nw-models" id="nwModels" hidden>
+                    <input type="text" class="rename-input nw-models-filter" id="nwModelFilter" placeholder="Type to filter models…" autocomplete="off" spellcheck="false" aria-label="Filter models">
+                    <div class="nw-models-list" id="nwModelList" role="listbox"></div>
+                </div>
+                <div class="nw-project-field">
+                    <label class="nw-field-label" for="newWindowInput">PROJECT</label>
+                    <input type="text" class="rename-input" id="newWindowInput" placeholder="Search or name a project" autocomplete="off" autocapitalize="none" autocorrect="off" enterkeyhint="go" spellcheck="false" aria-describedby="nwProjectHelp nwProjectError">
+                    <div class="nw-project-help" id="nwProjectHelp">Letters, numbers, dot, underscore, and hyphen</div>
+                    <div class="nw-project-error" id="nwProjectError" aria-live="polite"></div>
+                </div>
+                <div class="nw-suggest" id="nwSuggest" role="listbox" aria-label="Projects"></div>
+            </div>
+            <div class="nw-footer">
+                <button type="button" class="menu-btn nw-cancel" id="nwCancel">CANCEL</button>
+                <button type="button" class="menu-btn nw-create" id="nwCreate" disabled>CREATE WINDOW</button>
+            </div>
         </div>
     </div>
 

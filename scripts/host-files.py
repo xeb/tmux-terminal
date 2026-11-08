@@ -13,6 +13,51 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 
+IGNORE_FILE_NAMES = {'.env', '.DS_Store', 'ring-status.json', 'lunches.json'}
+IGNORE_FILE_PREFIXES = ('.env.', 'snap-', '.live-', '.refresh-', '.tmux-upload-')
+IGNORE_FILE_SUFFIXES = (
+    '.db', '.db-wal', '.db-shm', '.db-journal',
+    '.sqlite', '.sqlite3', '.log', '.lock', '.pid', '.tmp', '.req',
+)
+
+
+def is_ignored_project_file(name):
+    return (
+        name in IGNORE_FILE_NAMES
+        or name.startswith(IGNORE_FILE_PREFIXES)
+        or name.endswith(IGNORE_FILE_SUFFIXES)
+    )
+
+
+def project_mtime(path, dir_mtime):
+    best = 0
+    saw_ignored = False
+    for rel in ('.git/logs/HEAD', '.git/index'):
+        try:
+            best = max(best, int((path / rel).stat().st_mtime))
+        except OSError:
+            pass
+    try:
+        with os.scandir(path) as entries:
+            for entry in entries:
+                name = entry.name
+                if name == '.git':
+                    continue
+                if is_ignored_project_file(name):
+                    saw_ignored = True
+                    continue
+                try:
+                    if entry.is_file(follow_symlinks=False):
+                        best = max(best, int(entry.stat(follow_symlinks=False).st_mtime))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    if best > 0:
+        return best
+    return 0 if saw_ignored else dir_mtime
+
+
 def instruction_links(directory):
     root = Path(directory)
     if not (root / 'CLAUDE.md').exists():
@@ -54,7 +99,7 @@ def run(op, data):
             for path in root.iterdir():
                 if re.fullmatch(r'[A-Za-z0-9._][A-Za-z0-9._-]*', path.name) and path.is_dir():
                     try:
-                        result.append({'name': path.name, 'mtime': int(path.stat().st_mtime)})
+                        result.append({'name': path.name, 'mtime': project_mtime(path, int(path.stat().st_mtime))})
                     except OSError:
                         pass
         result.sort(key=lambda d: (-d['mtime'], d['name']))
