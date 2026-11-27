@@ -172,7 +172,7 @@ with tempfile.TemporaryDirectory(prefix='tmux-host-tests-') as directory:
         assert len(events('local')) == local_before_model
         assert request('/api/project-dirs', host='vade')[1]['dirs'][0]['name'] == 'shared'
         assert request('/api/new-window-named', {'name':'disabled-hermes','agent':'hermes'}, 'vade')[0] == 400
-        assert request('/api/new-window-named', {'name':'disabled-heretic','agent':'heretic'}, 'vade')[0] == 400
+        assert request('/api/new-window-named', {'name':'disabled-codex','agent':'codex'}, 'vade')[0] == 400
         code, created = request('/api/new-window-named', {'name':'shared','session':'MASTER','agent':'pi'}, 'vade')
         assert isinstance(created, dict) and code == 200 and not created['existing'] and created['target'] == '0:9', created
         assert created['session'] == '0'
@@ -238,6 +238,12 @@ with tempfile.TemporaryDirectory(prefix='tmux-host-tests-') as directory:
         assert isinstance(fresh, dict) and code == 200 and fresh['target'] == '0:9', fresh
         assert fresh['session'] == '0'
         assert any(a[0] == 'new-session' and a[a.index('-s')+1] == '0' for a in events('remote'))
+
+        remote_state.write_text(json.dumps([dict(id='@2',target='MASTER:2',name='control',cwd=str(root/'remote'/'work'))]))
+        before_heretic = len(events('remote'))
+        code, heretic = request('/api/new-window-named', {'name':'heretic-win','session':'MASTER','agent':'heretic'}, 'vade')
+        assert isinstance(heretic, dict) and code == 200 and heretic['target'] == '0:9', (code, heretic)
+        assert any(a[0] == 'send-keys' and a[-1] == 'heretic --yolo' for a in events('remote')[before_heretic:])
         print('Multi-host HTTP, SSH routing, independent projects, uploads, previews, and outage checks passed')
     finally:
         server.terminate()

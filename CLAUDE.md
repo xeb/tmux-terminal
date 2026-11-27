@@ -70,7 +70,7 @@ eas update --channel production --environment production --message "<summary>"
 - The black CLI badge opens a session dropdown via `POST /api/session-model`
   (`src/session_model.rs`, `static/session-model.js`) with **Model & effort**,
   **Change runtime** (`action: "change_runtime"`, which exits the idle CLI in
-  place and launches `agy`, `claude`, or `pi`), and on Claude or Pi
+  place and launches `agy`, `claude`, `pi`, `grok`, or `heretic`), and on Claude or Pi
   sessions **Restart session** (`action: "restart"`, which exits Claude/Pi and
   relaunches `claude --yolo --resume <SESSION_ID>` or
   `pi --tui-mode regular --approve --session-id <SESSION_ID>`).
@@ -79,8 +79,8 @@ eas update --channel production --environment production --message "<summary>"
   protocol, version and recovery details.
 - Working/waiting tags precede the badge; keep Menu anchored at the right edge.
 
-- New windows pick an agent (`agy`, `claude`, `pi`; legacy `codex`, `eunice`,
-  `hermes`, and `heretic` are disabled for new windows) in the new-window modal.
+- New windows pick an agent (`agy`, `claude`, `pi`, `grok`, `heretic`; legacy
+  `codex`, `eunice`, and `hermes` are disabled for new windows) in the new-window modal.
   Each agent launches with approvals bypassed (`Agent::command` in `src/main.rs`);
   the modal shows the exact command.
 - With EUNICE selected, a MODEL button opens a type-to-filter list inside the
@@ -92,12 +92,12 @@ eas update --channel production --environment production --message "<summary>"
   control processes and is only ever an explicit pick.
 - When a project has a `CLAUDE.md`, creating a window guarantees `AGENTS.md`
   and `GEMINI.md` symlinks to it. Existing files or symlinks are never replaced.
-- Claude, Codex and AGY ask "do you trust this folder?" on first launch in a
+- Claude, Codex, AGY, and Grok ask "do you trust this folder?" on first launch in a
   directory; the server answers yes for windows it just created
   (`auto_accept_trust_prompt`). EUNICE and Pi (`defaultProjectTrust: "always"`)
   do not ask.
-- The working pill and agent badge recognise Claude, Codex, AGY, EUNICE, Pi,
-  and legacy Hermes/Heretic panes. The parsers live in both `src/main.rs` and
+- The working pill and agent badge recognise Claude, Codex, AGY, EUNICE, Pi, Grok,
+  Heretic, and legacy Hermes panes. The parsers live in both `src/main.rs` and
   `static/app.js` and must stay in step.
 - Uses `-l` flag with `send-keys` for literal input (prevents escape sequence interpretation)
 - Older clients capture 1000 scrollback lines. The website starts at 200 and

@@ -47,7 +47,7 @@ test('host selection, creation default, isolated uploads, offline recovery and m
             case '/api/project-dirs':
                 if (host === 'vade' && holdProjects) await holdProjects;
                 body = {dirs:[{name:host === 'vade' ? 'remote-project' : 'local-project',mtime:10}]}; break;
-            case '/api/agents': body = {agents:host === 'vade' ? ['codex','eunice','pi'] : ['claude','codex','agy','eunice','pi']}; break;
+            case '/api/agents': body = {agents:host === 'vade' ? ['codex','eunice','pi'] : ['claude','codex','agy','eunice','pi','grok','heretic']}; break;
             case '/api/new-window-named': created = true; body = {success:true,target:'0:3',window_id:'@3',agent:'pi'}; break;
             case '/api/upload': await uploadReady; body = {success:true,path:'/remote/uploaded.txt',name:'uploaded.txt'}; break;
             case '/api/serve-file': return route.fulfill({ body:'remote file' });
@@ -78,12 +78,14 @@ test('host selection, creation default, isolated uploads, offline recovery and m
     await page.locator('#newWindowBtn').click();
     assert.equal(await page.evaluate(() => nwHost), 'not-invented-here');
     await page.waitForFunction(() => nwCapabilities.has('not-invented-here'));
-    assert.deepEqual(await page.locator('#nwAgentPick [role="radio"]').allTextContents(), ['AGY', 'CLAUDE', 'PI']);
+    assert.deepEqual(await page.locator('#nwAgentPick [role="radio"]').allTextContents(), ['AGY', 'CLAUDE', 'PI', 'GROK', 'HERETIC']);
     assert.equal(await page.getByRole('radio', {name:'CLAUDE',exact:true}).isDisabled(), false);
     assert.equal(await page.getByRole('radio', {name:'AGY',exact:true}).isDisabled(), false);
+    assert.equal(await page.getByRole('radio', {name:'GROK',exact:true}).isDisabled(), false);
+    assert.equal(await page.getByRole('radio', {name:'HERETIC',exact:true}).isDisabled(), false);
     await page.locator('#nwHostPick button', {hasText:'vade'}).click();
     await page.waitForFunction(() => projectDirs[0]?.name === 'remote-project' && nwCapabilities.has('vade'));
-    for (const hiddenAgent of ['CLAUDE', 'CODEX', 'EUNICE', 'AGY', 'HERMES', 'HERETIC']) {
+    for (const hiddenAgent of ['CLAUDE', 'CODEX', 'EUNICE', 'AGY', 'GROK', 'HERMES', 'HERETIC']) {
         assert.equal(await page.getByRole('radio', {name:hiddenAgent, exact:true}).count(), 0,
             `${hiddenAgent} is hidden when disabled or unavailable`);
     }

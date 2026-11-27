@@ -2,7 +2,7 @@
 
 Click the black CLI badge in the top bar to open session actions for that window:
 **Model & effort**, **Change runtime** (`action: "change_runtime"`, which cleanly
-exits the active CLI in place and launches `agy`, `claude`, or `pi`), and on
+exits the active CLI in place and launches `agy`, `claude`, `pi`, `grok`, or `heretic`), and on
 Claude or Pi windows **Restart session** (`action: "restart"`, which runs
 `/exit` or `/quit` and relaunches `claude --yolo --resume <SESSION_ID>` or
 `pi --tui-mode regular --approve --session-id <SESSION_ID>`). In **Model &
@@ -20,8 +20,8 @@ Inspected in isolated tmux windows on 2026-09-08 (Pi added 2026-11-08):
 | Codex | 0.153.4 | `/model`; choose model, then reasoning level. “More reasoning…” opens Max/Ultra where available. |
 | AGY | 1.1.28 | `/model`; up/down selects a model; left/right adjusts its supported effort levels. Some models have fixed effort. |
 | Eunice | locally extended 1.0.14 | `/model <id> [effort]` and `/effort <level>` replace the session client while preserving messages, instructions and tool outputs. |
-| Pi | 1.5.0 (`~/.pi/agent/extensions/tmux-terminal.ts`) | Publishes live provider/model/effort catalog to tmux buffer `pi_state_<pane>` and applies via `/pi-tmux-apply <nonce> <provider> <model> <effort>` with nonce-verified `@pi_model_result`. Replaces Hermes and Heretic in active selectors while exposing `abliteration`, `openrouter`, and local `ollama` (`heretic:latest`). |
-| Hermes | v0.21.3, upstream `4e9d3c71` (legacy panes) | `/model`; provider → model → native reasoning choices → Apply. Back returns to models; Cancel unwinds the picker. Models without reasoning controls apply on selection. |
+| Pi | 1.5.0 (`~/.pi/agent/extensions/tmux-terminal.ts`) | Publishes live provider/model/effort catalog to tmux buffer `pi_state_<pane>` and applies via `/pi-tmux-apply <nonce> <provider> <model> <effort>` with nonce-verified `@pi_model_result`. Replaces Hermes in active selectors while exposing `abliteration`, `local-qwen` (`qwen3.8-27b` directly below `Abliteration AI`), `ollama` (`cyberstrike:latest`, `heretic:latest`), and `openrouter`. |
+| Heretic / Hermes | v0.21.3, upstream `4e9d3c71` | `/model`; provider (`abliteration`, `local-qwen`, `local-ollama`, `openrouter`) → model → native reasoning choices → Apply. Back returns to models; Cancel unwinds the picker. Status lines running `heretic*`, `cyberstrike*`, or `qwen3.8-27b*` preserve the `HERETIC` pane badge. |
 
 Claude, Codex, AGY, and Hermes read their live menus, including account-specific
 choices. No model names or reasoning menus are hardcoded in the web client.
@@ -71,7 +71,7 @@ process must be relaunched once; it cannot gain commands from a binary update.
 restart (Claude `/exit` + `claude --yolo --resume <SESSION_ID>`, or Pi `/quit` +
 `pi --tui-mode regular --approve --session-id <SESSION_ID>`), and
 change_runtime (exits the idle CLI in place, ensures instruction links, and
-launches the requested runtime `agy`, `claude`, or `pi`)
+launches the requested runtime `agy`, `claude`, `pi`, `grok`, or `heretic`)
 actions. Opening requires an idle CLI with an empty terminal composer, or its
 existing model menu. The resolved pane ID pins the operation across window
 renames/reordering. Actions verify the foreground program and a fingerprint of

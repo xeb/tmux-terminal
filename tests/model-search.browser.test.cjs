@@ -258,8 +258,9 @@ test('CLI badge opens session dropdown with Model & effort, Change runtime, and 
     assert.equal(await page.locator('#claudeRuntimeChoices button[data-runtime="claude"]').isDisabled(), true, 'current runtime is disabled');
     assert.equal(await page.locator('#claudeRuntimeChoices button[data-runtime="agy"]').isDisabled(), false, 'AGY is enabled');
     assert.equal(await page.locator('#claudeRuntimeChoices button[data-runtime="pi"]').isDisabled(), true, 'uninstalled runtime on host is disabled');
+    assert.equal(await page.locator('#claudeRuntimeChoices button[data-runtime="grok"]').isDisabled(), true, 'uninstalled Grok runtime on host is disabled');
+    assert.equal(await page.locator('#claudeRuntimeChoices button[data-runtime="heretic"]').isDisabled(), true, 'uninstalled Heretic runtime on host is disabled');
     assert.equal(await page.locator('#claudeRuntimeChoices button[data-runtime="hermes"]').count(), 0, 'Hermes is removed from runtime choices');
-    assert.equal(await page.locator('#claudeRuntimeChoices button[data-runtime="heretic"]').count(), 0, 'Heretic is removed from runtime choices');
 
     // Escape once collapses Change runtime; Escape again closes the dropdown.
     await page.keyboard.press('Escape');
@@ -322,6 +323,7 @@ test('Pi badge offers Restart session, 3-stage model & effort picker, and Back n
         fingerprint: 'pi-prov',
         options: [
             { id: 'abliteration', label: 'Abliteration AI (1 model)', description: 'current' },
+            { id: 'local-qwen', label: 'Local Qwen (RTX 4090 llama.cpp) (1 model)', description: '' },
             { id: 'openrouter', label: 'OpenRouter (2 models)', description: '' },
         ],
     };
@@ -395,6 +397,10 @@ test('Pi badge offers Restart session, 3-stage model & effort picker, and Back n
 
     await page.locator('#agentIndicator').click();
     await page.locator('#claudeMenuModel').click();
+    await page.getByRole('button', { name: /Local Qwen/ }).waitFor();
+    const providerTexts = await page.locator('.sm-option').allTextContents();
+    assert.match(providerTexts[0], /Abliteration AI/);
+    assert.match(providerTexts[1], /Local Qwen/);
     await page.getByRole('button', { name: /OpenRouter/ }).click();
     assert.equal(requests.some(r => r.action === 'catalog'), false, 'Pi sends full catalog on select');
     await page.getByRole('button', { name: '← BACK' }).click();

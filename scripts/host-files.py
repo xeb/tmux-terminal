@@ -105,7 +105,7 @@ def run(op, data):
         result.sort(key=lambda d: (-d['mtime'], d['name']))
         return {'dirs': result}
     if op == 'read':
-        path = Path(data['path']).resolve(strict=True)
+        path = Path(data['path']).expanduser().resolve(strict=True)
         ext = path.suffix.lower().lstrip('.')
         allowed = ('jpg jpeg png gif webp bmp svg tiff tif' if data['image'] else 'json txt log csv xml yaml yml toml md ini cfg').split()
         if ext not in allowed or not path.is_file():

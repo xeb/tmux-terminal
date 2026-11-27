@@ -351,7 +351,7 @@ pub async fn fs_json(op: &str, data: serde_json::Value) -> Result<serde_json::Va
 
 pub async fn agents() -> impl IntoResponse {
     // Output names only. Do not expose shell startup output or environment values.
-    let out = command("bash").args(["-ic", "for a in claude codex agy eunice pi; do command -v \"$a\" >/dev/null 2>&1 && printf '__TMUX_AGENT__%s\\n' \"$a\"; done; true"]).output().await;
+    let out = command("bash").args(["-ic", "for a in claude codex agy eunice pi grok heretic; do command -v \"$a\" >/dev/null 2>&1 && printf '__TMUX_AGENT__%s\\n' \"$a\"; done; true"]).output().await;
     match out {
         Ok(out) if out.status.success() => {
             let names: Vec<String> = String::from_utf8_lossy(&out.stdout)

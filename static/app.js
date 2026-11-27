@@ -237,6 +237,7 @@ const HERMES_TOOL = /calling tool:\s*([A-Za-z_][\w-]*)/;
 const PI_WORKING_BORDER = /^── [\u2800-\u28FF] (.+?) ─{3,}\s*$/;
 const PI_ELAPSED = /^\s*Elapsed (\d+(?:\.\d+)?s)\s*$/;
 const PI_STATUS = /(?:^|\s)(?:\?|\d+(?:\.\d+)?%)\/\d+(?:\.\d+)?[kM]?(?: \(auto\))?(?:\s{2,}\S+|\s*$)/;
+const GROK_SPINNER = /^\s*[\u2800-\u28FF]\s+(.+?)(?:…|\.\.\.)(?:\s+(\d+(?:\.\d+)?s|\d+m\s*\d*s))?/;
 
 function isEuniceFooter(line) {
     return line.includes('↵ send') && line.includes('esc clear');
@@ -317,6 +318,33 @@ function parsePiWorking(tail) {
     return { verb, meta };
 }
 
+function isGrokFooter(line) {
+    return line.includes(' · ctrl+o transcript');
+}
+
+function parseGrokWorking(tail) {
+    const searchFrom = Math.max(0, tail.length - 6);
+    let footerIdx = -1;
+    for (let i = tail.length - 1; i >= searchFrom; i--) {
+        if (isGrokFooter(tail[i])) {
+            footerIdx = i;
+            break;
+        }
+    }
+    if (footerIdx < 0) return null;
+    const window = tail.slice(Math.max(0, footerIdx - 6), footerIdx);
+    if (window.some(line => line.trim() === 'minimal · /help')) return null;
+    for (let i = window.length - 1; i >= 0; i--) {
+        const m = window[i].match(GROK_SPINNER);
+        if (m) {
+            const verb = m[1].trim() || 'Working';
+            const meta = m[2] ? m[2].trim() : '';
+            return { verb, meta };
+        }
+    }
+    return null;
+}
+
 function isHermesStatus(line) {
     const rest = line.trimStart().match(/^☤\s+(.+)$/)?.[1].trimStart();
     return !!rest && !rest.startsWith('❯');
@@ -368,6 +396,8 @@ function parseWorking(content) {
     if (eunice) return eunice;
     const pi = parsePiWorking(tail);
     if (pi) return pi;
+    const grok = parseGrokWorking(tail);
+    if (grok) return grok;
     const hermes = parseHermesWorking(tail);
     if (hermes) return hermes;
     for (let i = tail.length - 1; i >= 0; i--) {
@@ -391,7 +421,7 @@ function updateWorking(content) {
     return working;
 }
 
-const AGENT_BADGES = { claude: 'CLAUDE', codex: 'CODEX', agy: 'AGY', eunice: 'EUNICE', hermes: 'HERMES', heretic: 'HERETIC', pi: 'PI' };
+const AGENT_BADGES = { claude: 'CLAUDE', codex: 'CODEX', agy: 'AGY', eunice: 'EUNICE', hermes: 'HERMES', heretic: 'HERETIC', pi: 'PI', grok: 'GROK' };
 function hasClaudeUpdateNotice(content) {
     if (!content) return false;
     const lines = content.split('\n').filter(line => line.trim() !== '');
@@ -2016,15 +2046,16 @@ function handleModalKeydown(e) {
 
 // --- New-window agent picker ----------------------------------------
 // Legacy launch definitions remain here for existing panes and easy rollback,
-// but product policy permits only Claude, AGY, and Pi in the creation flow.
+// but product policy permits only Claude, AGY, Pi, Grok, and Heretic in the creation flow.
 const NW_AGENTS = [
     { id: 'agy',     label: 'AGY',     command: 'agy --dangerously-skip-permissions', enabled: true },
     { id: 'claude',  label: 'CLAUDE',  command: 'claude --dangerously-skip-permissions', enabled: true },
     { id: 'codex',   label: 'CODEX',   command: 'codex --yolo --no-alt-screen', enabled: false },
     { id: 'eunice',  label: 'EUNICE',  command: 'eunice', enabled: false },
     { id: 'hermes',  label: 'HERMES',  command: 'hermes --yolo', enabled: false },
-    { id: 'heretic', label: 'HERETIC', command: 'heretic --yolo', enabled: false },
     { id: 'pi',      label: 'PI',      command: 'pi --tui-mode regular --approve', enabled: true },
+    { id: 'grok',    label: 'GROK',    command: 'grok --yolo --minimal', enabled: true },
+    { id: 'heretic', label: 'HERETIC', command: 'heretic --yolo', enabled: true },
 ];
 const NW_AGENT_KEY = 'tmux-new-window-agent';
 const NW_DEFAULT_SESSION = '0';
@@ -2046,7 +2077,7 @@ function nwAgentAvailable(id, host = nwHost) {
 }
 
 function nwFallbackAgent(host = nwHost) {
-    return ['agy', 'claude', 'pi'].find(id => nwAgentAvailable(id, host)) || '';
+    return ['agy', 'claude', 'pi', 'grok', 'heretic'].find(id => nwAgentAvailable(id, host)) || '';
 }
 
 function renderNwPick(container, label, items, selected, onPick) {
@@ -2271,7 +2302,7 @@ async function setNwHost(id) {
         if (response.ok && Array.isArray(data.agents)) nwCapabilities.set(id, data.agents);
         if (nwHost !== id) return;
         if (!nwAgentAvailable(nwAgent, id)) nwAgent = nwFallbackAgent(id);
-        if (!nwAgent) nwProjectError.textContent = 'CLAUDE, AGY, AND PI ARE UNAVAILABLE ON THIS HOST';
+        if (!nwAgent) nwProjectError.textContent = 'CLAUDE, AGY, PI, GROK, AND HERETIC ARE UNAVAILABLE ON THIS HOST';
         renderNwPickers();
     } catch (_) {
         if (nwHost !== id) return;
@@ -2340,7 +2371,7 @@ async function submitNewWindow(name) {
         return;
     }
     if (!nwCapabilities.has(host) || !nwAgentAvailable(agent, host)) {
-        nwProjectError.textContent = 'CHOOSE AN AVAILABLE CLAUDE, AGY, OR PI AGENT';
+        nwProjectError.textContent = 'CHOOSE AN AVAILABLE CLAUDE, AGY, PI, GROK, OR HERETIC AGENT';
         updateNwCreateState();
         return;
     }

@@ -51,6 +51,27 @@ test('Pi working border and elapsed timer clear once the idle composer returns',
     assert.equal(context.parsePiWorking(idleAfter), null);
 });
 
+test('Grok minimal spinner and timer clear once the idle composer returns', () => {
+    const source = fs.readFileSync('static/app.js', 'utf8');
+    const context = vm.createContext({});
+    vm.runInContext(source.slice(source.indexOf('const HERMES_SPINNER'), source.indexOf('function isEuniceFooter')) +
+        source.slice(source.indexOf('function isPiComposerRule'), source.indexOf('function parseCodexWorking')), context);
+    const working = [
+        '⠙ Waiting for response… 1.2s                                                             1.2s ⇣1.33k',
+        '❯',
+        'grok-4.6 · always-approve · 1.3K / 500K (0%) · ctrl+o transcript',
+    ];
+    assert.deepEqual({ ...context.parseGrokWorking(working) }, { verb: 'Waiting for response', meta: '1.2s' });
+
+    const idleAfter = [
+        ...working,
+        'minimal · /help',
+        '❯',
+        'grok-4.6 · always-approve · 1.4K / 500K (0%) · ctrl+o transcript',
+    ];
+    assert.equal(context.parseGrokWorking(idleAfter), null);
+});
+
 test('white and cream ANSI foregrounds render black without changing terminal state', () => {
     const context = vm.createContext({});
     vm.runInContext(fs.readFileSync('static/terminal.js', 'utf8') +

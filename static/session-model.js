@@ -155,6 +155,8 @@
         { id: 'agy', label: 'AGY' },
         { id: 'claude', label: 'CLAUDE' },
         { id: 'pi', label: 'PI' },
+        { id: 'grok', label: 'GROK' },
+        { id: 'heretic', label: 'HERETIC' },
     ];
     const claudeMenu = document.createElement('div');
     claudeMenu.className = 'sm-claude-menu';
@@ -422,7 +424,7 @@
     const isClaudeMenuOpen = () => claudeMenu.classList.contains('show');
     function currentSessionAgent() {
         if (agentIndicator.dataset.agent) return agentIndicator.dataset.agent;
-        const m = agentIndicator.textContent.trim().match(/^(CLAUDE|CODEX|AGY|EUNICE|HERMES|HERETIC|PI)\b/i);
+        const m = agentIndicator.textContent.trim().match(/^(CLAUDE|CODEX|AGY|EUNICE|HERMES|HERETIC|PI|GROK)\b/i);
         return m ? m[1].toLowerCase() : '';
     }
     const isClaudeSession = () => currentSessionAgent() === 'claude';

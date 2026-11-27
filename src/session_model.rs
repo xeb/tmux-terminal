@@ -46,6 +46,9 @@ pub fn parse(pane: &str) -> Option<Menu> {
     if let Some(menu) = parse_hermes_menu(&lines, last) {
         return Some(menu);
     }
+    if let Some(menu) = parse_grok_menu(&lines, last) {
+        return Some(menu);
+    }
     // Native menus must still own the bottom of the pane. Never act on an old
     // menu in scrollback after the CLI has returned to a composer or shell.
     let tail = lines[last.saturating_sub(3)..=last].join("\n");
@@ -214,6 +217,60 @@ fn hermes_prompt_column(line: &str) -> Option<usize> {
         return None;
     }
     Some(profile.chars().count() + 2)
+}
+
+fn parse_grok_menu(lines: &[&str], last: usize) -> Option<Menu> {
+    if lines[last].trim() != "↑/↓ navigate · enter confirm · esc cancel" {
+        return None;
+    }
+    let rule = (1..last).rev().find(|&i| {
+        let t = lines[i].trim();
+        t.chars().count() >= 20 && t.chars().all(|c| c == '─')
+    })?;
+    if !lines[rule - 1].trim_start().starts_with("❯ /model") {
+        return None;
+    }
+    let mut options = Vec::new();
+    let mut cursor = None;
+    for line in &lines[rule + 1..last] {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let selected = line.trim_start().starts_with('❯');
+        let raw = line.trim_start().trim_start_matches('❯').trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let (label, description) = match raw.strip_suffix(" (current)") {
+            Some(name) => (name.trim().to_string(), "current".to_string()),
+            None => (raw.to_string(), String::new()),
+        };
+        if selected {
+            cursor = Some(options.len());
+        }
+        options.push(Choice {
+            id: label.clone(),
+            label,
+            description,
+            efforts: vec![],
+        });
+    }
+    let mut menu = Menu {
+        agent: "grok".into(),
+        stage: "model".into(),
+        title: "Select model".into(),
+        options,
+        cursor: cursor?,
+        effort: None,
+        adjustable: false,
+        session_only: false,
+        fingerprint: String::new(),
+    };
+    if menu.options.is_empty() {
+        return None;
+    }
+    menu.fingerprint = fingerprint(&menu);
+    Some(menu)
 }
 
 fn parse_hermes_menu(lines: &[&str], last: usize) -> Option<Menu> {
@@ -441,6 +498,51 @@ fn claude_footer_busy(text: &str) -> bool {
         .any(|line| line.contains("esc to interrupt"))
 }
 
+fn is_horizontal_rule(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.chars().count() >= 10 && trimmed.chars().all(|c| c == '─')
+}
+
+fn is_agy_empty_prompt(line: &str, cursor_x: usize) -> bool {
+    if line == ">" {
+        return true;
+    }
+    if cursor_x != 2 {
+        return false;
+    }
+    let Some(rest) = line.strip_prefix("> ") else {
+        return false;
+    };
+    rest.starts_with("Auto mode:")
+        || rest.starts_with("Plan mode:")
+        || rest.starts_with("Accept-edits mode:")
+        || rest.starts_with("Best-of-N mode:")
+        || rest.ends_with("(shift+tab to cycle)")
+}
+
+/// AGY's composer can hold blank lines (e.g. stray newlines) so the cursor sits
+/// on an empty continuation row below `>` while the composer has no actual text.
+/// AGY still accepts `/model` and `/exit` in that state.
+fn is_agy_whitespace_only_composer(p: &Pane) -> bool {
+    if !p.input.is_empty() || p.x > 2 {
+        return false;
+    }
+    let lines: Vec<&str> = p.text.lines().collect();
+    if p.y == 0 || p.y >= lines.len() {
+        return false;
+    }
+    let Some(top) = (0..p.y).rev().find(|&i| is_horizontal_rule(lines[i])) else {
+        return false;
+    };
+    let Some(bottom) = (p.y + 1..lines.len()).find(|&i| is_horizontal_rule(lines[i])) else {
+        return false;
+    };
+    if top + 1 >= bottom || lines[top + 1].trim() != ">" {
+        return false;
+    }
+    lines[top + 2..bottom].iter().all(|l| l.trim().is_empty())
+}
+
 fn ready(p: &Pane) -> Option<&'static str> {
     if super::parse_working(&p.text).is_some() {
         return None;
@@ -472,8 +574,14 @@ fn ready(p: &Pane) -> Option<&'static str> {
         "codex" | "node" if line == "›" || line == "› Ask Codex to do anything" => {
             Some("codex")
         }
-        "agy" | "node" if line == ">" && is_agy_pane(p) => Some("agy"),
+        "agy" | "node"
+            if (is_agy_empty_prompt(line, p.x) || is_agy_whitespace_only_composer(p))
+                && is_agy_pane(p) =>
+        {
+            Some("agy")
+        }
         "eunice" if line == "›" && p.text.contains("↵ send") => Some("eunice"),
+        "grok" if line == "❯" && super::has_live_grok_ui(&p.text) => Some("grok"),
         _ => None,
     }
 }
@@ -488,6 +596,7 @@ fn owns_menu(p: &Pane, menu: &Menu) -> bool {
         "agy" => is_agy_pane(p),
         "eunice" => p.command == "eunice",
         "pi" => is_pi_pane(p),
+        "grok" => p.command == "grok",
         "hermes" => {
             ["hermes", "heretic", "python", "python3"].contains(&p.command.as_str())
                 && parse(&p.text).is_some_and(|m| m.agent == "hermes")
@@ -1308,8 +1417,17 @@ fn prepend_pi_openrouter_models(options: &mut Vec<Choice>) {
     *options = pinned;
 }
 
+const PI_PROVIDER_PRIORITY: &[&str] = &["abliteration", "local-qwen", "ollama", "openrouter"];
+
+fn pi_provider_rank(id: &str) -> usize {
+    PI_PROVIDER_PRIORITY
+        .iter()
+        .position(|&p| p == id)
+        .unwrap_or(PI_PROVIDER_PRIORITY.len())
+}
+
 fn build_pi_menu(catalog: &PiState, picker: &PiPickerState) -> Option<Menu> {
-    let providers: Vec<&PiProvider> = catalog
+    let mut providers: Vec<&PiProvider> = catalog
         .providers
         .iter()
         .filter(|p| !p.models.is_empty())
@@ -1317,6 +1435,17 @@ fn build_pi_menu(catalog: &PiState, picker: &PiPickerState) -> Option<Menu> {
     if providers.is_empty() {
         return None;
     }
+    providers.sort_by(|a, b| {
+        let ra = pi_provider_rank(&a.id);
+        let rb = pi_provider_rank(&b.id);
+        ra.cmp(&rb).then_with(|| {
+            if ra < PI_PROVIDER_PRIORITY.len() {
+                std::cmp::Ordering::Equal
+            } else {
+                a.name.to_lowercase().cmp(&b.name.to_lowercase())
+            }
+        })
+    });
     let current_effort = catalog
         .thinking_level
         .clone()
@@ -1905,7 +2034,11 @@ fn parse_runtime_target(raw: Option<&str>) -> Result<super::Agent, String> {
         .ok_or_else(|| "Choose a runtime to switch to.".to_string())?;
     let agent = super::Agent::parse(raw).ok_or_else(|| format!("Unknown runtime: {raw}"))?;
     match agent {
-        super::Agent::Claude | super::Agent::Agy | super::Agent::Pi => Ok(agent),
+        super::Agent::Claude
+        | super::Agent::Agy
+        | super::Agent::Pi
+        | super::Agent::Grok
+        | super::Agent::Heretic => Ok(agent),
         _ => Err(format!("Runtime is disabled: {}", agent.name())),
     }
 }
@@ -1920,6 +2053,7 @@ fn is_agent_foreground(cmd: &str) -> bool {
             | "hermes"
             | "heretic"
             | "pi"
+            | "grok"
             | "node"
             | "python"
             | "python3"
@@ -1933,8 +2067,23 @@ fn exit_slash_command(agent: super::AgentKind) -> &'static str {
         | super::AgentKind::Codex
         | super::AgentKind::Agy
         | super::AgentKind::Hermes
-        | super::AgentKind::Heretic => "/exit",
+        | super::AgentKind::Heretic
+        | super::AgentKind::Grok => "/exit",
     }
+}
+
+async fn cancel_grok_menu(target: &str) -> Result<(), String> {
+    key(target, "Escape").await?;
+    sleep(Duration::from_millis(120)).await;
+    key(target, "C-c").await?;
+    for _ in 0..40 {
+        sleep(Duration::from_millis(50)).await;
+        let p = snapshot(target).await?;
+        if parse(&p.text).is_none() && ready(&p) == Some("grok") {
+            return Ok(());
+        }
+    }
+    Err("Close the remaining menu in the terminal.".into())
 }
 
 fn has_pending_exit_input(input: &str, exit_cmd: &str) -> bool {
@@ -1989,6 +2138,9 @@ async fn change_runtime(
     if is_pi_pane(&p) {
         let _ = set_pi_picker(target, None).await;
         unwind_pi_native_overlay(target, &mut p).await?;
+    } else if parse(&p.text).is_some_and(|m| m.agent == "grok" && owns_menu(&p, &m)) {
+        cancel_grok_menu(target).await?;
+        p = snapshot(target).await?;
     } else if let Some(mut menu) = parse(&p.text).filter(|m| m.agent != "eunice" && owns_menu(&p, m)) {
         for _ in 0..4 {
             key(target, "Escape").await?;
@@ -2107,7 +2259,11 @@ async fn change_runtime(
     if super::detect_running_agent(&final_pane.text, &final_pane.command) == Some(dest_kind)
         || (matches!(
             dest,
-            super::Agent::Claude | super::Agent::Agy | super::Agent::Pi
+            super::Agent::Claude
+                | super::Agent::Agy
+                | super::Agent::Pi
+                | super::Agent::Grok
+                | super::Agent::Heretic
         ) && final_pane.command == dest.name())
     {
         return Ok(serde_json::json!({
@@ -2204,15 +2360,19 @@ async fn perform(req: Request) -> Result<serde_json::Value, String> {
                 return Err("Could not refresh Eunice settings.".into());
             }
         }
-        command(
-            &target,
-            if agent == "eunice" {
-                "/model --tmux"
-            } else {
-                "/model"
-            },
-        )
-        .await?;
+        if agent == "grok" {
+            super::send_keys_literal(&target, "/model ").await?;
+        } else {
+            command(
+                &target,
+                if agent == "eunice" {
+                    "/model --tmux"
+                } else {
+                    "/model"
+                },
+            )
+            .await?;
+        }
         for _ in 0..200 {
             sleep(Duration::from_millis(50)).await;
             if let Some(menu) = parse(&snapshot(&target).await?.text) {
@@ -2382,6 +2542,10 @@ async fn perform(req: Request) -> Result<serde_json::Value, String> {
         }
         "back" if is_hermes_openrouter(&menu) => {}
         "cancel" => {
+            if menu.agent == "grok" {
+                cancel_grok_menu(&target).await?;
+                return Ok(serde_json::json!({"target": target, "closed": true}));
+            }
             for _ in 0..4 {
                 key(&target, "Escape").await?;
                 match changed(&target, &menu).await? {
@@ -2770,6 +2934,86 @@ mod tests {
     }
 
     #[test]
+    fn agy_is_ready_with_bare_prompt_or_mode_placeholder() {
+        let mut p = Pane {
+            target: "%2".into(),
+            command: "agy".into(),
+            x: 2,
+            y: 0,
+            text: ">\n? for shortcuts   auto · Gemini 4 Carbon · medium\n".into(),
+            input: ">".into(),
+            result: None,
+        };
+        assert_eq!(ready(&p), Some("agy"));
+
+        p.input = "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)".into();
+        p.text = format!(
+            "{}\n? for shortcuts   auto · Gemini 4 Carbon · medium\n",
+            p.input
+        );
+        assert_eq!(ready(&p), Some("agy"));
+
+        // Narrow mobile panes may wrap or truncate the placeholder while cursor stays at x=2.
+        p.input = "> Plan mode: research & plan only".into();
+        assert_eq!(ready(&p), Some("agy"));
+
+        // Non-empty draft or moved cursor blocks ready().
+        p.x = 3;
+        assert_eq!(ready(&p), None);
+        p.x = 2;
+        p.input = "> fix the bug".into();
+        assert_eq!(ready(&p), None);
+
+        // Busy footer blocks ready().
+        p.input = "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)".into();
+        p.text = format!(
+            "{}\nesc to cancel   auto · Gemini 4 Carbon · medium\n",
+            p.input
+        );
+        assert_eq!(ready(&p), None);
+    }
+
+    #[test]
+    fn agy_is_ready_with_whitespace_only_multiline_composer() {
+        let rule = "─".repeat(80);
+        let idle = format!(
+            "  Done!\n\n{rule}\n>\n\n\n{rule}\n                                                   auto · Gemini 4 Neon · medium\n"
+        );
+        let mut p = Pane {
+            target: "%15".into(),
+            command: "agy".into(),
+            x: 2,
+            y: 5,
+            text: idle,
+            input: String::new(),
+            result: None,
+        };
+        assert_eq!(ready(&p), Some("agy"));
+        assert_eq!(
+            check_runtime_switchable(&p, crate::Agent::Claude),
+            Ok(crate::AgentKind::Agy)
+        );
+
+        // Actual draft text on the first composer line must block ready().
+        p.text = format!(
+            "  Done!\n\n{rule}\n> fix the bug\n\n\n{rule}\n                                                   auto · Gemini 4 Neon · medium\n"
+        );
+        assert_eq!(ready(&p), None);
+
+        // Actual draft text on a middle continuation line must block ready().
+        p.text = format!(
+            "  Done!\n\n{rule}\n>\n  still typing\n\n{rule}\n                                                   auto · Gemini 4 Neon · medium\n"
+        );
+        assert_eq!(ready(&p), None);
+
+        // Busy footer must still block ready() even with blank continuation lines.
+        p.text = format!(
+            "  Working...\n\n{rule}\n>\n\n\n{rule}\nesc to cancel                                      auto · Gemini 4 Neon · medium\n"
+        );
+        assert_eq!(ready(&p), None);
+    }
+
+    #[test]
     fn prepends_openrouter_auto_and_free_to_hermes_openrouter_catalog() {
         let mut menu = parse(include_str!(
             "../tests/fixtures/session_model/hermes_model.txt"
@@ -3023,11 +3267,57 @@ pi v1.5.0
                 PiProvider {
                     id: "ollama".into(),
                     name: "Ollama (Local)".into(),
+                    models: vec![
+                        PiModel {
+                            id: "cyberstrike:latest".into(),
+                            name: "Huihui CyberStrike-OffSec-35B (abliterated · 22.6GB)".into(),
+                            reasoning: true,
+                            efforts: vec![
+                                "off".into(),
+                                "minimal".into(),
+                                "low".into(),
+                                "medium".into(),
+                                "high".into(),
+                            ],
+                        },
+                        PiModel {
+                            id: "heretic:latest".into(),
+                            name: "Qwen3.8-27B-Heretic (abliterated · 17.2GB)".into(),
+                            reasoning: true,
+                            efforts: vec![
+                                "off".into(),
+                                "minimal".into(),
+                                "low".into(),
+                                "medium".into(),
+                                "high".into(),
+                            ],
+                        },
+                    ],
+                },
+                PiProvider {
+                    id: "azure".into(),
+                    name: "Azure".into(),
                     models: vec![PiModel {
-                        id: "heretic:latest".into(),
-                        name: "Heretic (Local Uncensored)".into(),
+                        id: "gpt-4.1".into(),
+                        name: "GPT-4.1".into(),
                         reasoning: false,
                         efforts: vec!["off".into()],
+                    }],
+                },
+                PiProvider {
+                    id: "local-qwen".into(),
+                    name: "Local Qwen".into(),
+                    models: vec![PiModel {
+                        id: "qwen3.8-27b".into(),
+                        name: "Qwen3.8-27B UD-Q4_K_XL (vision · RTX 4090)".into(),
+                        reasoning: true,
+                        efforts: vec![
+                            "off".into(),
+                            "minimal".into(),
+                            "low".into(),
+                            "medium".into(),
+                            "high".into(),
+                        ],
                     }],
                 },
             ],
@@ -3036,8 +3326,40 @@ pi v1.5.0
         let prov = build_pi_menu(&catalog, &PiPickerState::Provider { cursor: None })
             .expect("provider menu");
         assert_eq!((prov.agent.as_str(), prov.stage.as_str(), prov.cursor), ("pi", "provider", 0));
-        assert_eq!(prov.options.len(), 3);
+        assert_eq!(prov.options.len(), 5);
+        assert_eq!(
+            prov.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+            vec!["abliteration", "local-qwen", "ollama", "openrouter", "azure"]
+        );
         assert_eq!(prov.effort.as_deref(), Some("medium"));
+
+        let qwen_models = build_pi_menu(
+            &catalog,
+            &PiPickerState::Model {
+                provider: "local-qwen".into(),
+                cursor: None,
+            },
+        )
+        .expect("local-qwen models");
+        assert_eq!(qwen_models.options.len(), 1);
+        assert_eq!(qwen_models.options[0].id, "qwen3.8-27b");
+        assert_eq!(
+            qwen_models.options[0].description,
+            "Qwen3.8-27B UD-Q4_K_XL (vision · RTX 4090)"
+        );
+
+        let ollama_models = build_pi_menu(
+            &catalog,
+            &PiPickerState::Model {
+                provider: "ollama".into(),
+                cursor: None,
+            },
+        )
+        .expect("ollama models");
+        assert_eq!(
+            ollama_models.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+            vec!["cyberstrike:latest", "heretic:latest"]
+        );
 
         let models = build_pi_menu(
             &catalog,
@@ -3120,10 +3442,13 @@ xeb@host:~/p/tmux$ pi --tui-mode regular --approve
         assert_eq!(parse_runtime_target(Some(" Claude ")), Ok(Agent::Claude));
         assert_eq!(parse_runtime_target(Some("pi")), Ok(Agent::Pi));
         assert_eq!(parse_runtime_target(Some("PI")), Ok(Agent::Pi));
+        assert_eq!(parse_runtime_target(Some("grok")), Ok(Agent::Grok));
+        assert_eq!(parse_runtime_target(Some("GROK")), Ok(Agent::Grok));
+        assert_eq!(parse_runtime_target(Some("heretic")), Ok(Agent::Heretic));
+        assert_eq!(parse_runtime_target(Some("HERETIC")), Ok(Agent::Heretic));
         assert!(parse_runtime_target(None).is_err());
         assert!(parse_runtime_target(Some("  ")).is_err());
         assert!(parse_runtime_target(Some("hermes")).is_err());
-        assert!(parse_runtime_target(Some("HERETIC")).is_err());
         assert!(parse_runtime_target(Some("codex")).is_err());
         assert!(parse_runtime_target(Some("eunice")).is_err());
         assert!(parse_runtime_target(Some("unknown")).is_err());
@@ -3182,6 +3507,10 @@ xeb@host:~/p/tmux$ pi --tui-mode regular --approve
             check_runtime_switchable(&hermes, Agent::Pi),
             Ok(AgentKind::Hermes)
         );
+        assert_eq!(
+            check_runtime_switchable(&hermes, Agent::Heretic),
+            Ok(AgentKind::Hermes)
+        );
         assert!(check_runtime_switchable(&hermes, Agent::Hermes).is_err());
 
         let heretic = Pane {
@@ -3199,6 +3528,23 @@ xeb@host:~/p/tmux$ pi --tui-mode regular --approve
         );
         assert!(check_runtime_switchable(&heretic, Agent::Heretic).is_err());
 
+        for status_model in ["cyberstrike:latest", "qwen3.8-27b"] {
+            let pane = Pane {
+                target: "%15".into(),
+                command: "python3".into(),
+                x: 2,
+                y: 0,
+                text: format!(" ☤ {status_model} │ ctx --\n❯ Ask anything\n"),
+                input: "❯ Ask anything".into(),
+                result: None,
+            };
+            assert_eq!(
+                check_runtime_switchable(&pane, Agent::Pi),
+                Ok(AgentKind::Heretic)
+            );
+            assert!(check_runtime_switchable(&pane, Agent::Heretic).is_err());
+        }
+
         // Pi exits via /quit and can switch to AGY or Claude.
         let pi = Pane {
             target: "%17".into(),
@@ -3214,6 +3560,32 @@ xeb@host:~/p/tmux$ pi --tui-mode regular --approve
             Ok(AgentKind::Pi)
         );
         assert!(check_runtime_switchable(&pi, Agent::Pi).is_err());
+
+        // Grok exits via /exit, supports `/model ` menu parsing, and can switch runtimes.
+        let grok = Pane {
+            target: "%18".into(),
+            command: "grok".into(),
+            x: 2,
+            y: 1,
+            text: "minimal · /help\n❯\ngrok-4.6 · always-approve · 1.3K / 500K (0%) · ctrl+o transcript\n".into(),
+            input: "❯".into(),
+            result: None,
+        };
+        assert_eq!(
+            check_runtime_switchable(&grok, Agent::Pi),
+            Ok(AgentKind::Grok)
+        );
+        assert!(check_runtime_switchable(&grok, Agent::Grok).is_err());
+        let grok_menu = parse(
+            "minimal · /help\n❯ /model <model> [window] [effort]\n────────────────────────────────────────\n❯ grok-4.6 (current)\n  grok-4.5\n ↑/↓ navigate · enter confirm · esc cancel\n",
+        )
+        .unwrap();
+        assert_eq!(grok_menu.agent, "grok");
+        assert_eq!(grok_menu.cursor, 0);
+        assert_eq!(grok_menu.options.len(), 2);
+        assert_eq!(grok_menu.options[0].label, "grok-4.6");
+        assert_eq!(grok_menu.options[0].description, "current");
+        assert_eq!(grok_menu.options[1].label, "grok-4.5");
 
         // Eunice exits via /quit and can switch to AGY.
         let eunice = Pane {

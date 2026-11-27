@@ -13,15 +13,15 @@ function linkifyTerminalOutput(text) {
         '<a class="terminal-link" href="$1" target="_blank" rel="noopener noreferrer">$1</a>'
     );
 
-    // Match absolute file paths to images (not already inside an href)
+    // Match absolute or home-relative (~/) file paths to images (not already inside an href)
     result = result.replace(
-        /(?<![="\/\w])(\/[\w.\-\/]+\.(?:jpg|jpeg|png|gif|webp|bmp|svg|tiff|tif))(?=[\s&;,)\]"']|$)/gi,
+        /(?<![="\/\w~])(~?\/[\w.\-\/]+\.(?:jpg|jpeg|png|gif|webp|bmp|svg|tiff|tif))(?=[\s&;,)\]"']|$)/gi,
         '<a class="terminal-link image-link" href="#" data-image-path="$1">$1</a>'
     );
 
-    // Match absolute file paths to JSON and other text files
+    // Match absolute or home-relative (~/) file paths to JSON and other text files
     result = result.replace(
-        /(?<![="\/\w])(\/[\w.\-\/]+\.(?:json|txt|log|csv|xml|yaml|yml|toml|md|ini|cfg))(?=[\s&;,)\]"']|$)/gi,
+        /(?<![="\/\w~])(~?\/[\w.\-\/]+\.(?:json|txt|log|csv|xml|yaml|yml|toml|md|ini|cfg))(?=[\s&;,)\]"']|$)/gi,
         '<a class="terminal-link file-link" href="#" data-file-path="$1">$1</a>'
     );
 

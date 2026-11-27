@@ -67,6 +67,7 @@ enum AgentKind {
     Hermes,
     Heretic,
     Pi,
+    Grok,
 }
 
 impl AgentKind {
@@ -79,6 +80,7 @@ impl AgentKind {
             AgentKind::Hermes => "Hermes",
             AgentKind::Heretic => "Heretic",
             AgentKind::Pi => "Pi",
+            AgentKind::Grok => "Grok",
         }
     }
 }
@@ -117,6 +119,7 @@ fn detect_running_agent(pane: &str, command: &str) -> Option<AgentKind> {
         "agy" => Some(AgentKind::Agy),
         "eunice" => Some(AgentKind::Eunice),
         "pi" => Some(AgentKind::Pi),
+        "grok" => Some(AgentKind::Grok),
         "heretic" => Some(AgentKind::Heretic),
         "hermes" => Some(if has_live_heretic_ui(pane) {
             AgentKind::Heretic
@@ -164,6 +167,9 @@ fn detect_agent(pane: &str) -> Option<AgentKind> {
     if has_live_pi_ui(pane) {
         return Some(AgentKind::Pi);
     }
+    if has_live_grok_ui(pane) {
+        return Some(AgentKind::Grok);
+    }
     if has_live_heretic_ui(pane) {
         return Some(AgentKind::Heretic);
     }
@@ -181,7 +187,7 @@ fn detect_agent(pane: &str) -> Option<AgentKind> {
             "claude" => Some(AgentKind::Claude), "codex" => Some(AgentKind::Codex),
             "agy" => Some(AgentKind::Agy), "eunice" => Some(AgentKind::Eunice),
             "hermes" => Some(AgentKind::Hermes), "heretic" => Some(AgentKind::Heretic),
-            "pi" => Some(AgentKind::Pi),
+            "pi" => Some(AgentKind::Pi), "grok" => Some(AgentKind::Grok),
             _ => None,
         };
     }
@@ -249,6 +255,14 @@ fn has_live_hermes_ui(pane: &str) -> bool {
     }) || session_model::parse(pane).is_some_and(|menu| menu.agent == "hermes")
 }
 
+fn is_heretic_model_token(model: &str) -> bool {
+    const HERETIC_MODELS: [&str; 3] = ["heretic", "cyberstrike", "qwen3.8-27b"];
+    let base = model.split(':').next().unwrap_or(model);
+    HERETIC_MODELS
+        .iter()
+        .any(|prefix| base.eq_ignore_ascii_case(prefix))
+}
+
 fn has_live_heretic_ui(pane: &str) -> bool {
     if !has_live_hermes_ui(pane) {
         return false;
@@ -263,19 +277,20 @@ fn has_live_heretic_ui(pane: &str) -> bool {
     }
     pane.lines().rev().take(80).any(|line| {
         let trimmed = line.trim().trim_matches(['│', ' ']);
-        trimmed.starts_with("Current: heretic")
-            || trimmed.starts_with("heretic · ")
-            || trimmed.starts_with("heretic:latest · ")
+        if let Some(rest) = trimmed.strip_prefix("Current:") {
+            let tok = rest.split_whitespace().next().unwrap_or("");
+            return is_heretic_model_token(tok);
+        }
+        trimmed
+            .split_once(" · ")
+            .is_some_and(|(head, _)| is_heretic_model_token(head.trim()))
     })
 }
 
 fn is_heretic_status(line: &str) -> bool {
     line.trim_start().strip_prefix("☤ ").is_some_and(|rest| {
         let model = rest.split_whitespace().next().unwrap_or("");
-        model.eq_ignore_ascii_case("heretic")
-            || model
-                .get(..8)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("heretic:"))
+        is_heretic_model_token(model)
     })
 }
 
@@ -335,6 +350,32 @@ pub(crate) fn has_live_pi_ui(pane: &str) -> bool {
     frame_tail
         .iter()
         .any(|line| is_pi_composer_rule(line) || pi_working_border(line).is_some())
+}
+
+pub(crate) fn is_grok_footer(line: &str) -> bool {
+    line.contains(" · ctrl+o transcript")
+}
+
+pub(crate) fn has_live_grok_ui(pane: &str) -> bool {
+    let non_empty: Vec<&str> = pane.lines().filter(|line| !line.trim().is_empty()).collect();
+    let Some(&bottom) = non_empty.last() else {
+        return false;
+    };
+    let bottom_trimmed = bottom.trim_start();
+    if bottom_trimmed.starts_with("$ ")
+        || bottom_trimmed == "$"
+        || bottom_trimmed.starts_with("% ")
+        || bottom_trimmed.ends_with("$ ")
+    {
+        return false;
+    }
+    let status_tail = &non_empty[non_empty.len().saturating_sub(6)..];
+    status_tail.iter().any(|line| {
+        is_grok_footer(line)
+            || line.trim() == "minimal · /help"
+            || line.contains("accounts.x.ai/oauth2/device")
+            || line.contains("Grok Build may run or modify contents in this directory")
+    })
 }
 
 /// Strip terminal control sequences while preserving every displayed byte.
@@ -994,6 +1035,9 @@ fn parse_working(pane: &str) -> Option<(String, String)> {
     if let Some(found) = parse_pi_working(tail) {
         return Some(found);
     }
+    if let Some(found) = parse_grok_working(tail) {
+        return Some(found);
+    }
     if let Some(found) = parse_hermes_working(tail) {
         return Some(found);
     }
@@ -1099,6 +1143,43 @@ fn parse_pi_working(tail: &[&str]) -> Option<(String, String)> {
         .find_map(|line| elapsed_re.captures(line).map(|caps| caps[1].to_string()))
         .unwrap_or_default();
     Some((verb, meta))
+}
+
+/// Grok Build in `--minimal` mode draws `minimal · /help` directly above `❯`
+/// while idle, and replaces that row with a braille spinner + timer while busy:
+///
+///     ⠙ Waiting for response… 1.2s                                    1.2s ⇣1.33k
+///     ❯
+///     grok-4.6 · always-approve · 1.3K / 500K (0%) · ctrl+o transcript
+fn parse_grok_working(tail: &[&str]) -> Option<(String, String)> {
+    static SPINNER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let spinner_re = SPINNER.get_or_init(|| {
+        regex::Regex::new(r"^\s*[\u2800-\u28FF]\s+(.+?)(?:…|\.\.\.)(?:\s+(\d+(?:\.\d+)?s|\d+m\s*\d*s))?")
+            .expect("static regex")
+    });
+    let search_from = tail.len().saturating_sub(6);
+    let footer_idx = tail[search_from..]
+        .iter()
+        .rposition(|line| is_grok_footer(line))
+        .map(|i| search_from + i)?;
+    let window = &tail[footer_idx.saturating_sub(6)..footer_idx];
+    if window.iter().any(|line| line.trim() == "minimal · /help") {
+        return None;
+    }
+    window.iter().rev().find_map(|line| {
+        let caps = spinner_re.captures(line)?;
+        let cleaned = caps[1].trim();
+        let verb = if cleaned.is_empty() {
+            "Working".to_string()
+        } else {
+            cleaned.to_string()
+        };
+        let meta = caps
+            .get(2)
+            .map(|m| m.as_str().trim().to_string())
+            .unwrap_or_default();
+        Some((verb, meta))
+    })
 }
 
 /// Hermes replaces its idle composer with an interrupt footer while a turn is
@@ -1265,6 +1346,15 @@ struct ServeImageQuery {
     path: String,
 }
 
+fn expand_tilde_path(raw: &str) -> std::path::PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            return std::path::PathBuf::from(home).join(rest);
+        }
+    }
+    std::path::PathBuf::from(raw)
+}
+
 async fn serve_image(
     axum::extract::Query(query): axum::extract::Query<ServeImageQuery>,
 ) -> impl IntoResponse {
@@ -1277,7 +1367,7 @@ async fn serve_image(
             Err(error) => (StatusCode::BAD_GATEWAY, [(header::CONTENT_TYPE,"text/plain")], axum::body::Body::from(error)),
         };
     }
-    let path = std::path::Path::new(&query.path);
+    let path = expand_tilde_path(&query.path);
 
     // Canonicalize to prevent directory traversal
     let canonical = match path.canonicalize() {
@@ -1341,7 +1431,7 @@ async fn serve_file(
             Err(error) => (StatusCode::BAD_GATEWAY, [(header::CONTENT_TYPE,"text/plain; charset=utf-8")], error),
         };
     }
-    let path = std::path::Path::new(&query.path);
+    let path = expand_tilde_path(&query.path);
 
     let canonical = match path.canonicalize() {
         Ok(p) => p,
@@ -1508,6 +1598,7 @@ enum Agent {
     Hermes,
     Heretic,
     Pi,
+    Grok,
 }
 
 impl Agent {
@@ -1520,6 +1611,7 @@ impl Agent {
             "hermes" => Some(Agent::Hermes),
             "heretic" => Some(Agent::Heretic),
             "pi" => Some(Agent::Pi),
+            "grok" => Some(Agent::Grok),
             _ => None,
         }
     }
@@ -1534,6 +1626,7 @@ impl Agent {
             Agent::Hermes => "hermes",
             Agent::Heretic => "heretic",
             Agent::Pi => "pi",
+            Agent::Grok => "grok",
         }
     }
 
@@ -1546,6 +1639,7 @@ impl Agent {
             Agent::Hermes => AgentKind::Hermes,
             Agent::Heretic => AgentKind::Heretic,
             Agent::Pi => AgentKind::Pi,
+            Agent::Grok => AgentKind::Grok,
         }
     }
 
@@ -1565,6 +1659,8 @@ impl Agent {
             Agent::Heretic => "heretic --yolo",
             // Regular TUI mode preserves native tmux scrollback; --approve bypasses tool prompts.
             Agent::Pi => "pi --tui-mode regular --approve",
+            // Minimal mode renders in native tmux scrollback; --yolo bypasses tool prompts.
+            Agent::Grok => "grok --yolo --minimal",
         }
     }
 }
@@ -1735,14 +1831,14 @@ async fn eunice_models() -> impl IntoResponse {
 
 /// A missing agent uses AGY. Legacy launch implementations stay available for
 /// existing panes, but new-window creation is intentionally limited to Claude,
-/// AGY, and Pi.
+/// AGY, Pi, Grok, and Heretic.
 fn requested_agent(raw: Option<&str>) -> Result<Agent, String> {
     let agent = match raw.map(str::trim).filter(|s| !s.is_empty()) {
         None => Agent::default(),
         Some(name) => Agent::parse(name).ok_or_else(|| format!("unknown agent: {}", name))?,
     };
     match agent {
-        Agent::Claude | Agent::Agy | Agent::Pi => Ok(agent),
+        Agent::Claude | Agent::Agy | Agent::Pi | Agent::Grok | Agent::Heretic => Ok(agent),
         _ => Err(format!("agent is disabled for new windows: {}", agent.name())),
     }
 }
@@ -1874,6 +1970,13 @@ fn trust_prompt_answer(pane: &str) -> Option<Vec<&'static str>> {
     });
     if !asks {
         return None;
+    }
+    if tail
+        .iter()
+        .any(|line| line.contains("Enter or y to trust"))
+        && tail.iter().any(|line| line.trim().starts_with("y  Yes, proceed"))
+    {
+        return Some(vec!["Enter"]);
     }
     let yes = tail.iter().rposition(|line| is_trust_option(line, &YES))?;
     let no = tail.iter().rposition(|line| is_trust_option(line, &NO))?;
@@ -3522,11 +3625,13 @@ mod tests {
     }
 
     #[test]
-    fn only_claude_agy_and_pi_are_enabled_for_new_windows() {
+    fn only_claude_agy_pi_grok_and_heretic_are_enabled_for_new_windows() {
         assert_eq!(requested_agent(Some("Claude")).unwrap(), Agent::Claude);
         assert_eq!(requested_agent(Some("AGY")).unwrap(), Agent::Agy);
         assert_eq!(requested_agent(Some("Pi")).unwrap(), Agent::Pi);
-        for disabled in ["codex", "eunice", "hermes", "heretic"] {
+        assert_eq!(requested_agent(Some("Grok")).unwrap(), Agent::Grok);
+        assert_eq!(requested_agent(Some("Heretic")).unwrap(), Agent::Heretic);
+        for disabled in ["codex", "eunice", "hermes"] {
             assert!(requested_agent(Some(disabled)).is_err(), "{disabled} should be disabled");
         }
         assert!(requested_agent(Some("vim")).is_err());
@@ -3544,6 +3649,7 @@ mod tests {
         assert_eq!(Agent::Hermes.command(), "hermes --yolo");
         assert_eq!(Agent::Heretic.command(), "heretic --yolo");
         assert_eq!(Agent::Pi.command(), "pi --tui-mode regular --approve");
+        assert_eq!(Agent::Grok.command(), "grok --yolo --minimal");
     }
 
     #[test]
@@ -3555,13 +3661,14 @@ mod tests {
         assert_eq!(Agent::parse("Hermes"), Some(Agent::Hermes));
         assert_eq!(Agent::parse("Heretic"), Some(Agent::Heretic));
         assert_eq!(Agent::parse("Pi"), Some(Agent::Pi));
+        assert_eq!(Agent::parse("Grok"), Some(Agent::Grok));
         assert_eq!(Agent::parse("vim"), None);
         assert_eq!(Agent::parse(""), None);
     }
 
     #[test]
     fn agent_names_round_trip_for_the_client() {
-        for agent in [Agent::Claude, Agent::Codex, Agent::Agy, Agent::Eunice, Agent::Hermes, Agent::Heretic, Agent::Pi] {
+        for agent in [Agent::Claude, Agent::Codex, Agent::Agy, Agent::Eunice, Agent::Hermes, Agent::Heretic, Agent::Pi, Agent::Grok] {
             assert_eq!(Agent::parse(agent.name()), Some(agent));
         }
     }
@@ -3747,6 +3854,25 @@ Antigravity CLI requires permission to read, edit, and execute files here.
                                                           Gemini 3.8 Flash · high
 ";
 
+    const GROK_TRUST: &str = "\
+✓ Signed in
+Do you trust the contents of this directory?
+/media/xeb/Evagrius/projects/tmux-terminal
+
+Grok Build may run or modify contents in this directory,
+posing security risks.
+
+y  Yes, proceed
+n  No, quit
+
+Enter or y to trust · n or Esc to quit
+";
+
+    #[test]
+    fn accepts_grok_trust_prompt() {
+        assert_eq!(trust_prompt_answer(GROK_TRUST), Some(vec!["Enter"]));
+    }
+
     #[test]
     fn accepts_claude_trust_prompt_by_moving_off_the_default_no() {
         assert_eq!(trust_prompt_answer(CLAUDE_TRUST), Some(vec!["Down", "Enter"]));
@@ -3892,6 +4018,18 @@ Antigravity CLI requires permission to read, edit, and execute files here.
         assert_eq!(detect_agent(busy), Some(AgentKind::Hermes));
         let heretic_idle = "Welcome to Hermes Agent! Type your message or /help for commands.\n ☤ heretic:latest │ ctx -- │ 0s │ ⚠ YOLO\n❯ Ask anything\n";
         assert_eq!(detect_agent(heretic_idle), Some(AgentKind::Heretic));
+        let cyberstrike_idle = "Welcome to Hermes Agent! Type your message or /help for commands.\n ☤ cyberstrike:latest │ ctx -- │ 0s │ ⚠ YOLO\n❯ Ask anything\n";
+        assert_eq!(detect_agent(cyberstrike_idle), Some(AgentKind::Heretic));
+        assert_eq!(
+            detect_running_agent(cyberstrike_idle, "python3"),
+            Some(AgentKind::Heretic)
+        );
+        let qwen_idle = "Welcome to Hermes Agent! Type your message or /help for commands.\n ☤ qwen3.8-27b │ ctx -- │ 0s │ ⚠ YOLO\n❯ Ask anything\n";
+        assert_eq!(detect_agent(qwen_idle), Some(AgentKind::Heretic));
+        assert_eq!(
+            detect_running_agent(qwen_idle, "python3"),
+            Some(AgentKind::Heretic)
+        );
     }
 
     #[test]
@@ -3948,6 +4086,36 @@ Antigravity CLI requires permission to read, edit, and execute files here.
         // Once Pi returns to its 2-rule idle composer, stale working lines do not stick.
         assert!(parse_working(&format!("{busy}{idle}")).is_none());
         // Nor does a shell prompt after Pi exits.
+        assert_eq!(detect_agent(&format!("{idle}$ ")), None);
+    }
+
+    #[test]
+    fn detects_grok_and_reads_grok_working_until_idle() {
+        let idle = "\
+minimal · /help
+❯
+grok-4.6 · always-approve · 1.3K / 500K (0%) · ctrl+o transcript
+";
+        assert_eq!(detect_agent(idle), Some(AgentKind::Grok));
+        assert_eq!(detect_running_agent(idle, "grok"), Some(AgentKind::Grok));
+        assert!(parse_working(idle).is_none());
+
+        let busy = "\
+❯ say hi
+
+⠙ Waiting for response… 1.2s                                                             1.2s ⇣1.33k
+❯
+grok-4.6 · always-approve · 1.3K / 500K (0%) · ctrl+o transcript
+";
+        assert_eq!(detect_agent(busy), Some(AgentKind::Grok));
+        assert_eq!(
+            parse_working(busy),
+            Some(("Waiting for response".into(), "1.2s".into()))
+        );
+
+        // Once Grok returns to `minimal · /help`, stale spinner rows do not stick.
+        assert!(parse_working(&format!("{busy}{idle}")).is_none());
+        // Nor does a shell prompt after Grok exits.
         assert_eq!(detect_agent(&format!("{idle}$ ")), None);
     }
 
@@ -4232,6 +4400,23 @@ Antigravity CLI requires permission to read, edit, and execute files here.
                 ("c2", 1_700_000_000),
                 ("real-inventory", 1_690_000_000),
             ]
+        );
+    }
+
+    #[test]
+    fn expand_tilde_path_resolves_home_prefix_only() {
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(
+            super::expand_tilde_path("~/p/master/projects/inkling/README.md"),
+            std::path::PathBuf::from(&home).join("p/master/projects/inkling/README.md")
+        );
+        assert_eq!(
+            super::expand_tilde_path("/tmp/foo.md"),
+            std::path::PathBuf::from("/tmp/foo.md")
+        );
+        assert_eq!(
+            super::expand_tilde_path("~other/foo.md"),
+            std::path::PathBuf::from("~other/foo.md")
         );
     }
 }
