@@ -2511,6 +2511,10 @@ async function sendKeyToTmux(key) {
     }
 }
 
+const PREFIX_MODIFIER_KEYS = new Set([
+    'Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'NumLock', 'ScrollLock',
+]);
+
 // Global keyboard handler
 document.addEventListener('keydown', (e) => {
     // Handle modal keys first
@@ -2541,8 +2545,10 @@ document.addEventListener('keydown', (e) => {
         return;
     }
 
-    // In prefix mode, handle command keys
+    // In prefix mode, ignore bare modifier presses (e.g. Shift before & or ?)
+    // so shifted prefix commands actually reach handlePrefixCommand.
     if (prefixMode && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        if (PREFIX_MODIFIER_KEYS.has(e.key)) return;
         e.preventDefault();
         handlePrefixCommand(e.key);
         return;

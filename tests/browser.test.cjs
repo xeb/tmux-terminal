@@ -33,6 +33,7 @@ for (const engine of ['chromium', 'webkit']) {
         const histories = [];
         let questionsPending = false, questionsOpen = false, questionNumber = 1;
         let sentCommand = null;
+        let killedTarget = null;
         let freeText = false, nativeDraft = '', textOutcome = 'pending';
         const replies = [];
         let holdTextReply = false, releaseTextReply;
@@ -83,6 +84,9 @@ for (const engine of ['chromium', 'webkit']) {
             } else if (endpoint === '/api/send') {
                 sentCommand = route.request().postDataJSON().command;
                 questionsOpen = false;
+                body = { success: true };
+            } else if (endpoint === '/api/kill-window') {
+                killedTarget = route.request().postDataJSON().target;
                 body = { success: true };
             } else if (endpoint === '/api/config') body = { large_mode: false };
             else if (endpoint === '/api/window-status') body = [{ target: '0:2', waiting: true }];
@@ -357,6 +361,25 @@ for (const engine of ['chromium', 'webkit']) {
         await page.locator('#menuToggleTheme').click();
         assert.equal(await page.evaluate(() => document.documentElement.dataset.theme || null), null);
         assert.equal(await page.evaluate(() => localStorage.getItem('tmux-theme')), 'light');
+
+        // Shifted prefix commands (Ctrl+B then Shift+7 '&' / Shift+/ '?') must not
+        // cancel prefix mode on the initial Shift keydown.
+        await page.keyboard.press('Control+b');
+        await page.keyboard.down('Shift');
+        await page.keyboard.press('Digit7');
+        await page.keyboard.up('Shift');
+        await page.locator('#killModal.show').waitFor();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.getElementById('killModal').classList.contains('show'));
+        assert.equal(killedTarget, '0:2');
+
+        await page.keyboard.press('Control+b');
+        await page.keyboard.down('Shift');
+        await page.keyboard.press('Slash');
+        await page.keyboard.up('Shift');
+        await page.locator('#helpModal.show').waitFor();
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.getElementById('helpModal').classList.contains('show'));
 
         const stopped = await page.evaluate(() => {
             window.dispatchEvent(new Event('offline'));
