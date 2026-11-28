@@ -283,3 +283,91 @@ test('a hung request times out and does not accumulate more requests', async () 
     assert.equal(attempts, 2);
     poller.stop();
 });
+
+test('multiline wrapped URLs reassemble into a single working href across all lines', () => {
+    const children = [];
+    const element = {
+        scrollHeight: 100, scrollTop: 100, clientHeight: 100,
+        get childNodes() { return children; },
+        get firstChild() { return children[0] || null; },
+        replaceChildren() { children.length = 0; },
+        insertBefore(node, cursor) {
+            const existing = children.indexOf(node);
+            if (existing >= 0) children.splice(existing, 1);
+            const idx = cursor ? children.indexOf(cursor) : -1;
+            if (idx >= 0) children.splice(idx, 0, node);
+            else children.push(node);
+        },
+    };
+    const document = {
+        createElement(tag) {
+            const node = {
+                tag, className: '', innerHTML: '', isConnected: true,
+                get nextSibling() {
+                    const i = children.indexOf(node);
+                    return i >= 0 ? (children[i + 1] || null) : null;
+                },
+                remove() {
+                    const i = children.indexOf(node);
+                    if (i >= 0) children.splice(i, 1);
+                    node.isConnected = false;
+                },
+            };
+            return node;
+        },
+    };
+    const context = vm.createContext({ document });
+    vm.runInContext(fs.readFileSync('static/terminal.js', 'utf8') + '\nglobalThis.Renderer = TerminalRenderer;', context);
+    const renderer = new context.Renderer(element);
+
+    // Real capture from gbc window: 4-line underlined Google Doc URL with 2-space indent
+    const gbcDocUrl = 'https://docs.google.com/document/d/1Cl2KdABkX0r7OiY6pRRA6gK1L4CkHJXvotErzFw9mxs/edit?tab=t.fq9nrq6okg8z';
+    const testflightUrl = 'https://appstoreconnect.apple.com/apps/6805962705/testflight/ios';
+    const localUrl = 'http://127.0.0.1:7546/workflows/advent-2026-daily-family-meditation/review';
+    const promptUrl = 'https://mark.flowdle.com/workflows/advent-2026-daily-family-meditation/live';
+
+    const transcript = [
+        '  • \x1b[1mDirect link to the new tab:\x1b[0m \x1b[1mAxxess next — Status Codes\x1b[0m \x1b[4mhttps://docs.\x1b[0m',
+        '  \x1b[4mgoogle.\x1b[0m',
+        '  \x1b[4mcom/document/d/1Cl2KdABkX0r7OiY6pRRA6gK1L4CkHJXvotErzFw9mxs/edit?tab=t.\x1b[0m',
+        '  \x1b[4mfq9nrq6okg8z\x1b[0m',
+        '  \x1b[1mTables Added (13 total)\x1b[0m',
+        '  • \x1b[1mTestFlight:\x1b[0m \x1b[4mhttps://appstoreconnect.apple.\x1b[0m',
+        '  \x1b[4mcom/apps/6805962705/testflight/ios\x1b[0m',
+        '  • \x1b[1mVerified live\x1b[0m on \x1b[94mhttp://127.0.0.1:7546/workflows/advent-2026-daily-\x1b[39m',
+        '  \x1b[94mfamily-meditation/review\x1b[39m (no schedule chip)',
+        '\x1b[1m\x1b[34m> https://mark.flowdle.com/workflows/advent-2026-daily-family-meditation/live\x1b[0m',
+        '\x1b[1m\x1b[34m  should NOT redirect to\x1b[0m',
+        'https://example.com/very/long/path/that/hard/wraps/at/eighty/columns/in/a/plain/',
+        'shell/output?foo=1&bar=2.',
+    ].join('\n');
+
+    renderer.render(transcript, true);
+
+    const hrefs = (idx) => [...children[idx].innerHTML.matchAll(/href="([^"]+)"/g)].map(m => m[1]);
+
+    // All 4 lines of the Google Doc link carry the complete href
+    assert.deepEqual(hrefs(0), [gbcDocUrl]);
+    assert.deepEqual(hrefs(1), [gbcDocUrl]);
+    assert.deepEqual(hrefs(2), [gbcDocUrl]);
+    assert.deepEqual(hrefs(3), [gbcDocUrl]);
+    assert.deepEqual(hrefs(4), []);
+
+    // 2-line TestFlight underlined link
+    assert.deepEqual(hrefs(5), [testflightUrl]);
+    assert.deepEqual(hrefs(6), [testflightUrl]);
+
+    // 2-line colored code-span link followed by prose on line 2
+    assert.deepEqual(hrefs(7), [localUrl]);
+    assert.deepEqual(hrefs(8), [localUrl]);
+    assert.match(children[8].innerHTML, /<\/a><\/span> \(no schedule chip\)$/);
+
+    // Negative case: prompt URL followed by English prose must NOT join
+    assert.deepEqual(hrefs(9), [promptUrl]);
+    assert.deepEqual(hrefs(10), []);
+
+    // Plain col-0 hard-wrapped URL with & query param and trailing sentence period
+    assert.deepEqual(hrefs(11), ['https://example.com/very/long/path/that/hard/wraps/at/eighty/columns/in/a/plain/shell/output?foo=1&amp;bar=2']);
+    assert.deepEqual(hrefs(12), ['https://example.com/very/long/path/that/hard/wraps/at/eighty/columns/in/a/plain/shell/output?foo=1&amp;bar=2']);
+    assert.match(children[12].innerHTML, /<\/a>\.$/);
+});

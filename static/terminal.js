@@ -1,31 +1,73 @@
-// Linkify terminal output: escape HTML, then wrap URLs and image paths in <a> tags
-function linkifyTerminalOutput(text) {
-    // Escape HTML special chars to prevent XSS
-    const escaped = text
+const URL_RE = /https?:\/\/[^\s"'`<>)\]]+/g;
+const IMAGE_RE = /(?<![="\/\w~])(~?\/[\w.\-\/]+\.(?:jpg|jpeg|png|gif|webp|bmp|svg|tiff|tif))(?=[\s&;,)\]"']|$)/gi;
+const FILE_RE = /(?<![="\/\w~])(~?\/[\w.\-\/]+\.(?:json|txt|log|csv|xml|yaml|yml|toml|md|ini|cfg))(?=[\s&;,)\]"']|$)/gi;
+const URL_CONT_RE = /^[^\s"'`<>)\]]+/;
+const NON_URL_START_RE = /^(?:--|—|–|•|●|○|▸|▾|└|├|│|─|╭|╰|>|\*|\[|\()/;
+
+function escapeHtml(text) {
+    return text
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;');
+}
 
-    // Match http/https URLs - stop at whitespace or common trailing punctuation
-    let result = escaped.replace(
-        /(https?:\/\/[^\s&"<>)\]]+)/g,
-        '<a class="terminal-link" href="$1" target="_blank" rel="noopener noreferrer">$1</a>'
-    );
+function splitSegmentsWithRegex(segments, re, kind) {
+    const out = [];
+    for (const seg of segments) {
+        if (seg.link) {
+            out.push(seg);
+            continue;
+        }
+        const text = seg.text;
+        let lastIdx = 0;
+        re.lastIndex = 0;
+        let m;
+        while ((m = re.exec(text)) !== null) {
+            let matched = m[0];
+            const start = m.index;
+            if (kind === 'url') {
+                matched = matched.replace(/[.,;:]+$/, '');
+            }
+            if (!matched) continue;
+            if (start > lastIdx) out.push({ text: text.slice(lastIdx, start) });
+            out.push({ text: matched, link: { kind, target: matched } });
+            lastIdx = start + matched.length;
+        }
+        if (lastIdx < text.length) out.push({ text: text.slice(lastIdx) });
+    }
+    return out;
+}
 
-    // Match absolute or home-relative (~/) file paths to images (not already inside an href)
-    result = result.replace(
-        /(?<![="\/\w~])(~?\/[\w.\-\/]+\.(?:jpg|jpeg|png|gif|webp|bmp|svg|tiff|tif))(?=[\s&;,)\]"']|$)/gi,
-        '<a class="terminal-link image-link" href="#" data-image-path="$1">$1</a>'
-    );
+function linkifySegments(text) {
+    if (!text) return [];
+    let segments = [{ text }];
+    segments = splitSegmentsWithRegex(segments, URL_RE, 'url');
+    segments = splitSegmentsWithRegex(segments, IMAGE_RE, 'image');
+    segments = splitSegmentsWithRegex(segments, FILE_RE, 'file');
+    return segments;
+}
 
-    // Match absolute or home-relative (~/) file paths to JSON and other text files
-    result = result.replace(
-        /(?<![="\/\w~])(~?\/[\w.\-\/]+\.(?:json|txt|log|csv|xml|yaml|yml|toml|md|ini|cfg))(?=[\s&;,)\]"']|$)/gi,
-        '<a class="terminal-link file-link" href="#" data-file-path="$1">$1</a>'
-    );
+function renderLinkifiedSegments(segments) {
+    let html = '';
+    for (const seg of segments) {
+        const escapedText = escapeHtml(seg.text);
+        if (!seg.link) {
+            html += escapedText;
+        } else if (seg.link.kind === 'url') {
+            html += `<a class="terminal-link" href="${escapeHtml(seg.link.target)}" target="_blank" rel="noopener noreferrer">${escapedText}</a>`;
+        } else if (seg.link.kind === 'image') {
+            html += `<a class="terminal-link image-link" href="#" data-image-path="${escapeHtml(seg.link.target)}">${escapedText}</a>`;
+        } else if (seg.link.kind === 'file') {
+            html += `<a class="terminal-link file-link" href="#" data-file-path="${escapeHtml(seg.link.target)}">${escapedText}</a>`;
+        }
+    }
+    return html;
+}
 
-    return result;
+// Linkify terminal output: escape HTML, then wrap URLs and image paths in <a> tags
+function linkifyTerminalOutput(text) {
+    return renderLinkifiedSegments(linkifySegments(text));
 }
 
 // tmux's `capture-pane -e` preserves the SGR attributes painted by a
@@ -159,15 +201,18 @@ const AGY_PROMPT_FG = ansiColor(4);
 const AGY_THOUGHT_FG = ansiColor(7);
 const AGY_TOOL_FGS = new Set([ansiColor(1), ansiColor(2), ansiColor(3)]);
 
-function renderTerminalOutput(text, state = freshAnsiState(), meta = null) {
-    let html = '';
+function parseTerminalLine(text, state = freshAnsiState(), meta = null) {
+    const runs = [];
     let plain = '';
 
     const flush = () => {
         if (!plain) return;
-        const rendered = linkifyTerminalOutput(plain);
-        const style = ansiStyle(state);
-        html += style ? `<span class="ansi-run" style="${style}">${rendered}</span>` : rendered;
+        runs.push({
+            text: plain,
+            style: ansiStyle(state),
+            underline: state.underline,
+            styled: Boolean(state.underline || state.fg !== null || state.bg !== null),
+        });
         plain = '';
     };
 
@@ -225,7 +270,223 @@ function renderTerminalOutput(text, state = freshAnsiState(), meta = null) {
         i += ['(', ')', '*', '+', '-', '.', '/'].includes(text[i + 1]) ? 3 : 2;
     }
     flush();
+    return runs;
+}
+
+function renderRunsToHtml(runs, urlOverride = null) {
+    let html = '';
+    for (let idx = 0; idx < runs.length; idx++) {
+        const run = runs[idx];
+        let segments;
+        if (urlOverride && urlOverride.runIdx === idx) {
+            segments = [];
+            if (urlOverride.start > 0) {
+                segments.push(...linkifySegments(run.text.slice(0, urlOverride.start)));
+            }
+            if (urlOverride.end > urlOverride.start) {
+                segments.push({
+                    text: run.text.slice(urlOverride.start, urlOverride.end),
+                    link: { kind: 'url', target: urlOverride.target },
+                });
+            }
+            if (urlOverride.end < run.text.length) {
+                segments.push(...linkifySegments(run.text.slice(urlOverride.end)));
+            }
+        } else {
+            segments = linkifySegments(run.text);
+        }
+        const rendered = renderLinkifiedSegments(segments);
+        html += run.style ? `<span class="ansi-run" style="${run.style}">${rendered}</span>` : rendered;
+    }
     return html;
+}
+
+function renderTerminalOutput(text, state = freshAnsiState(), meta = null) {
+    return renderRunsToHtml(parseTerminalLine(text, state, meta));
+}
+
+function endsWithUrlConnector(url) {
+    if (/[.\-_?=&%#:~+]$/.test(url)) return true;
+    const afterScheme = url.replace(/^https?:\/\//i, '');
+    return !afterScheme.includes('.');
+}
+
+function hasUrlSyntax(token) {
+    return /[/?=&%#_~]|\.[a-z0-9]|\d[a-z]|[a-z]\d/i.test(token);
+}
+
+function findTrailingUrl(runs) {
+    let lastIdx = -1;
+    for (let i = runs.length - 1; i >= 0; i--) {
+        if (/\S/.test(runs[i].text)) {
+            lastIdx = i;
+            break;
+        }
+    }
+    if (lastIdx < 0) return null;
+    const run = runs[lastIdx];
+    const trimmed = run.text.replace(/[ \t]+$/, '');
+    if (trimmed.length !== run.text.length) return null;
+    URL_RE.lastIndex = 0;
+    let lastMatch = null;
+    let m;
+    while ((m = URL_RE.exec(run.text)) !== null) {
+        lastMatch = m;
+    }
+    if (!lastMatch || lastMatch.index + lastMatch[0].length !== run.text.length) return null;
+    return {
+        runIdx: lastIdx,
+        start: lastMatch.index,
+        end: run.text.length,
+        text: lastMatch[0],
+        style: run.style,
+        underline: run.underline,
+        styled: run.styled,
+    };
+}
+
+function findLeadingToken(runs) {
+    let totalIndent = 0;
+    for (let i = 0; i < runs.length; i++) {
+        const text = runs[i].text;
+        const m = text.match(/^[ \t]*/);
+        const wsLen = m ? m[0].length : 0;
+        if (wsLen === text.length) {
+            totalIndent += wsLen;
+            continue;
+        }
+        totalIndent += wsLen;
+        const rest = text.slice(wsLen);
+        const tokenMatch = rest.match(URL_CONT_RE);
+        if (!tokenMatch) return null;
+        const token = tokenMatch[0];
+        let reachesLineEnd = wsLen + token.length === text.length;
+        if (reachesLineEnd) {
+            for (let j = i + 1; j < runs.length; j++) {
+                if (/\S/.test(runs[j].text)) {
+                    reachesLineEnd = false;
+                    break;
+                }
+            }
+        }
+        return {
+            runIdx: i,
+            start: wsLen,
+            end: wsLen + token.length,
+            token,
+            restHasSpace: /\s/.test(rest),
+            totalIndent,
+            reachesLineEnd,
+            style: runs[i].style,
+            underline: runs[i].underline,
+            styled: runs[i].styled,
+        };
+    }
+    return null;
+}
+
+// Reassemble URLs wrapped across consecutive terminal lines (e.g. TUI underlined
+// links with 2-space continuation indents, colored code-span URLs, or hard-wrapped
+// shell output). Returns a Map<lineIdx, { runIdx, start, end, target }>.
+function resolveMultilineUrls(parsedLines) {
+    const overrides = new Map();
+    for (let i = 0; i < parsedLines.length; i++) {
+        const startInfo = findTrailingUrl(parsedLines[i].runs);
+        if (!startInfo) continue;
+
+        const pieces = [{
+            lineIdx: i,
+            runIdx: startInfo.runIdx,
+            start: startInfo.start,
+            end: startInfo.end,
+            text: startInfo.text,
+        }];
+        let accumulated = startInfo.text;
+        const urlStyle = startInfo.style;
+        const urlUnderline = startInfo.underline;
+        const urlStyled = startInfo.styled;
+        let prevLineIdx = i;
+
+        for (let nextIdx = i + 1; nextIdx < parsedLines.length; nextIdx++) {
+            const nextLine = parsedLines[nextIdx];
+            const lead = findLeadingToken(nextLine.runs);
+            if (!lead) break;
+            if (/^https?:\/\//i.test(lead.token) || NON_URL_START_RE.test(lead.token)) break;
+
+            const prevPlainLen = parsedLines[prevLineIdx].plain.length;
+            const prevRuns = parsedLines[prevLineIdx].runs;
+            const sameDedicatedStyle = urlStyled && lead.style === urlStyle && !lead.restHasSpace;
+            let isContinuation = false;
+
+            if (urlUnderline && sameDedicatedStyle) {
+                // Dedicated underlined link run (AGY, Claude, Pi markdown links)
+                isContinuation = true;
+            } else if (sameDedicatedStyle && nextLine.rowClass !== 'agy-prompt') {
+                // Dedicated colored run (e.g. inline code URL) distinct from prose
+                const hasOtherStyle = prevRuns.some(r => r.style !== urlStyle && /\S/.test(r.text))
+                    || nextLine.runs.some(r => r.style !== urlStyle && /\S/.test(r.text));
+                if (hasOtherStyle || endsWithUrlConnector(accumulated) || hasUrlSyntax(lead.token)) {
+                    isContinuation = true;
+                }
+            } else if (lead.totalIndent === 0) {
+                // Column-0 hard wrap at pane edge
+                if (prevPlainLen >= 78 || endsWithUrlConnector(accumulated)
+                        || (prevPlainLen >= 72 && hasUrlSyntax(lead.token))) {
+                    isContinuation = true;
+                }
+            } else {
+                // Indented unstyled / uniform-style wrap (e.g. long URL in prompt)
+                if (endsWithUrlConnector(accumulated)
+                        || (accumulated.endsWith('/') && hasUrlSyntax(lead.token))
+                        || (prevPlainLen >= 74 && hasUrlSyntax(lead.token))) {
+                    isContinuation = true;
+                }
+            }
+
+            if (!isContinuation) break;
+
+            pieces.push({
+                lineIdx: nextIdx,
+                runIdx: lead.runIdx,
+                start: lead.start,
+                end: lead.end,
+                text: lead.token,
+            });
+            accumulated += lead.token;
+            prevLineIdx = nextIdx;
+            if (!lead.reachesLineEnd) break;
+        }
+
+        if (pieces.length > 1) {
+            const trimmed = accumulated.replace(/[.,;:]+$/, '');
+            let drop = accumulated.length - trimmed.length;
+            while (drop > 0 && pieces.length > 0) {
+                const last = pieces[pieces.length - 1];
+                const len = last.end - last.start;
+                if (drop >= len) {
+                    drop -= len;
+                    pieces.pop();
+                } else {
+                    last.end -= drop;
+                    last.text = last.text.slice(0, last.text.length - drop);
+                    drop = 0;
+                }
+            }
+            if (pieces.length > 1 && trimmed) {
+                for (const piece of pieces) {
+                    overrides.set(piece.lineIdx, {
+                        runIdx: piece.runIdx,
+                        start: piece.start,
+                        end: piece.end,
+                        target: trimmed,
+                    });
+                }
+            }
+            const lastLineIdx = pieces.length ? pieces[pieces.length - 1].lineIdx : prevLineIdx;
+            i = lastLineIdx;
+        }
+    }
+    return overrides;
 }
 
 // AGY prints thoughts and tool metadata in SGR 37 (`\x1b[37m`) and immediately
@@ -318,23 +579,43 @@ class TerminalRenderer {
         const nextCache = new Map();
         let state = freshAnsiState();
         let agyPhase = 'idle';
-        const rows = lines.map(line => {
-            const key = agyPhase + '\0' + JSON.stringify(state) + '\0' + line;
-            let parsed = this.cache.get(key) || nextCache.get(key);
+        const parsedLines = lines.map(line => {
+            const baseKey = agyPhase + '\0' + JSON.stringify(state) + '\0' + line;
+            let parsed = this.cache.get(baseKey) || nextCache.get(baseKey);
             if (!parsed) {
+                const stateCopy = { ...state };
                 const meta = { plain: '', seenChar: false, firstFg: null, firstBold: false, allSgr37: false };
-                const html = renderTerminalOutput(line, state, meta);
+                const runs = parseTerminalLine(line, stateCopy, meta);
                 const { phase: nextPhase, rowClass } = classifyAgyRow(meta, agyPhase);
-                parsed = { html, endState: { ...state }, nextPhase, rowClass };
+                const defaultHtml = renderRunsToHtml(runs);
+                parsed = {
+                    baseKey,
+                    runs,
+                    plain: meta.plain,
+                    defaultHtml,
+                    endState: stateCopy,
+                    nextPhase,
+                    rowClass,
+                };
             }
             state = { ...parsed.endState };
             agyPhase = parsed.nextPhase;
-            nextCache.set(key, parsed);
+            nextCache.set(baseKey, parsed);
+            return parsed;
+        });
+
+        const urlOverrides = resolveMultilineUrls(parsedLines);
+        const rows = parsedLines.map((parsed, idx) => {
+            const override = urlOverrides.get(idx) || null;
+            const key = override
+                ? `${parsed.baseKey}\0url:${override.runIdx}:${override.start}:${override.end}:${override.target}`
+                : parsed.baseKey;
             const reused = available.get(key)?.shift();
             if (reused) return reused;
+            const html = override ? renderRunsToHtml(parsed.runs, override) : parsed.defaultHtml;
             const node = document.createElement('div');
             node.className = parsed.rowClass ? `terminal-line ${parsed.rowClass}` : 'terminal-line';
-            node.innerHTML = parsed.html || '<br>';
+            node.innerHTML = html || '<br>';
             return { key, element: node };
         });
 
