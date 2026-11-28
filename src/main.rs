@@ -222,6 +222,78 @@ fn agy_spinner_verb(line: &str) -> Option<String> {
     re.captures(line).map(|caps| caps[1].trim().to_string())
 }
 
+fn is_agy_rule(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.chars().count() >= 4 && trimmed.chars().all(|c| c == '─')
+}
+
+fn is_agy_background_task(line: &str) -> bool {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"^\s*●\s+\[\d{2}:\d{2}:\d{2}\]\s+\S").expect("static regex")
+    });
+    re.is_match(line)
+}
+
+fn strip_agy_background_tasks(lines: &[&str]) -> usize {
+    let mut idx = lines.len();
+    if idx > 0 && is_agy_rule(lines[idx - 1]) {
+        idx -= 1;
+    }
+    let before_tasks = idx;
+    while idx > 0 && is_agy_background_task(lines[idx - 1]) {
+        idx -= 1;
+    }
+    if idx == before_tasks {
+        return lines.len();
+    }
+    if idx > 0 && is_agy_rule(lines[idx - 1]) {
+        idx -= 1;
+    }
+    idx
+}
+
+/// AGY occasionally replaces its idle composer with a one-question feedback
+/// survey right above the `? for shortcuts` footer:
+///
+///     How's the CLI experience so far? Help us improve:
+///     [1] Good  [2] Fine  [3] Bad  [0] Skip
+///
+///     ? for shortcuts                      auto · Gemini 4 Neon · medium
+///
+/// Anchored strictly at the bottom of the pane (above the idle AGY footer and
+/// any optional background-task strip) so quoting the survey in a user prompt
+/// or transcript above a normal `>` composer never triggers a stray `0`.
+fn is_agy_feedback_prompt(pane: &str) -> bool {
+    const PROMPT: &str =
+        "How's the CLI experience so far? Help us improve: [1] Good [2] Fine [3] Bad [0] Skip";
+    let non_empty: Vec<&str> = pane.lines().filter(|line| !line.trim().is_empty()).collect();
+    let Some(&last) = non_empty.last() else {
+        return false;
+    };
+    if agy_footer(last) != Some("? for shortcuts") {
+        return false;
+    }
+    let end = strip_agy_background_tasks(&non_empty[..non_empty.len() - 1]);
+    let above = &non_empty[..end];
+    if above.is_empty() {
+        return false;
+    }
+    let max_lines = above.len().min(6);
+    for count in 1..=max_lines {
+        let slice = &above[above.len() - count..];
+        let joined = slice
+            .iter()
+            .flat_map(|line| line.split_whitespace())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if joined == PROMPT {
+            return true;
+        }
+    }
+    false
+}
+
 /// Lines only EUNICE's TUI draws: its banner, the rule above its composer, the
 /// composer footer, and its tool-call arrow.
 fn is_eunice_marker(line: &str) -> bool {
@@ -436,6 +508,129 @@ fn strip_ansi(input: &str) -> String {
     String::from_utf8(output).expect("removing ASCII escapes preserves UTF-8")
 }
 
+struct PaneSnapshot {
+    has_more: bool,
+    styled_content: String,
+    content: String,
+    agent: Option<AgentKind>,
+}
+
+async fn capture_pane_snapshot(target: &str, history_lines: usize) -> Option<PaneSnapshot> {
+    // Capture with terminal attributes. Plain text is derived from this one
+    // snapshot so what the user sees and what the picker verifies cannot drift.
+    // Read history size, foreground command and capture in one tmux invocation. The web client
+    // starts with a small history and expands it only when scrolling back.
+    let output = hosts::tmux()
+        .args([
+            "display-message",
+            "-p",
+            "-t",
+            target,
+            "#{history_size}\t#{pane_current_command}",
+            ";",
+            "capture-pane",
+            "-p",
+            "-e",
+            "-t",
+            target,
+            "-S",
+            &format!("-{history_lines}"),
+        ])
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let snapshot = String::from_utf8_lossy(&output.stdout);
+    let (metadata, styled_content) = snapshot.split_once('\n').unwrap_or(("0", ""));
+    let (history_size, command) = metadata.split_once('\t').unwrap_or((metadata, ""));
+    let has_more =
+        history_lines < 1000 && history_size.parse::<usize>().unwrap_or(0) > history_lines;
+    let styled_content = styled_content.to_string();
+    let content = strip_ansi(&styled_content);
+    let agent = detect_running_agent(&content, command);
+    Some(PaneSnapshot {
+        has_more,
+        styled_content,
+        content,
+        agent,
+    })
+}
+
+const AGY_FEEDBACK_SKIP_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(3);
+
+fn claim_agy_feedback_skip(pane_id: &str) -> bool {
+    type Cooldowns = std::collections::HashMap<String, std::time::Instant>;
+    static LAST_SKIP: std::sync::OnceLock<std::sync::Mutex<Cooldowns>> = std::sync::OnceLock::new();
+    let now = std::time::Instant::now();
+    let key = hosts::key(pane_id);
+    let mut map = LAST_SKIP.get_or_init(Default::default).lock().unwrap();
+    map.retain(|_, ts| now.duration_since(*ts) < AGY_FEEDBACK_SKIP_COOLDOWN);
+    if map.contains_key(&key) {
+        return false;
+    }
+    map.insert(key, now);
+    true
+}
+
+/// Dismiss AGY's inline CLI experience survey by sending `0` (`[0] Skip`) and
+/// returning a fresh snapshot once the prompt clears.
+///
+/// Uses a non-blocking pane lock so capture never stalls behind an in-flight
+/// command or model switch, re-verifies inside the lock before sending `0`,
+/// and enforces a short per-pane cooldown so slow redraws never double-send.
+async fn auto_skip_agy_feedback_on_capture(
+    target: &str,
+    history_lines: usize,
+) -> Option<PaneSnapshot> {
+    let (pane_id, _guard) = try_lock_pane_action(target).await?;
+    let verify = capture_pane_snapshot(&pane_id, history_lines).await?;
+    if verify.agent != Some(AgentKind::Agy) || !is_agy_feedback_prompt(&verify.content) {
+        return Some(verify);
+    }
+    if !claim_agy_feedback_skip(&pane_id) {
+        return None;
+    }
+    if send_keys(&pane_id, &["0".to_string()]).await.is_err() {
+        return None;
+    }
+    for _ in 0..12 {
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        let Some(fresh) = capture_pane_snapshot(&pane_id, history_lines).await else {
+            return None;
+        };
+        if !is_agy_feedback_prompt(&fresh.content) {
+            return Some(fresh);
+        }
+    }
+    None
+}
+
+/// If AGY's inline feedback survey popped up between polls right before the
+/// user submitted a message, dismiss it (`0`) and wait for it to clear so the
+/// survey does not swallow or misinterpret the message. Caller holds the pane lock.
+async fn dismiss_agy_feedback_before_send(pane_id: &str) {
+    let Some(snap) = capture_pane_snapshot(pane_id, 50).await else {
+        return;
+    };
+    if snap.agent != Some(AgentKind::Agy) || !is_agy_feedback_prompt(&snap.content) {
+        return;
+    }
+    if claim_agy_feedback_skip(pane_id) && send_keys(pane_id, &["0".to_string()]).await.is_err() {
+        return;
+    }
+    for _ in 0..12 {
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        let Some(fresh) = capture_visible(pane_id).await else {
+            return;
+        };
+        if !is_agy_feedback_prompt(&fresh) {
+            return;
+        }
+    }
+}
+
 async fn capture_pane(Json(payload): Json<CaptureRequest>) -> impl IntoResponse {
     let history_lines = capture_history_lines(&payload);
     let target = if payload.target.is_empty() {
@@ -444,52 +639,8 @@ async fn capture_pane(Json(payload): Json<CaptureRequest>) -> impl IntoResponse 
         payload.target
     };
 
-    // Capture with terminal attributes. Plain text is derived from this one
-    // snapshot so what the user sees and what the picker verifies cannot drift.
-    // Read history size, foreground command and capture in one tmux invocation. The web client
-    // starts with a small history and expands it only when scrolling back.
-    let result = hosts::tmux()
-        .args(["display-message", "-p", "-t", &target, "#{history_size}\t#{pane_current_command}", ";",
-            "capture-pane", "-p", "-e", "-t", &target, "-S", &format!("-{history_lines}")])
-        .output().await;
-
-    match result {
-        Ok(output) => {
-            if output.status.success() {
-                let snapshot = String::from_utf8_lossy(&output.stdout);
-                let (metadata, styled_content) = snapshot.split_once('\n').unwrap_or(("0", ""));
-                let (history_size, command) = metadata.split_once('\t').unwrap_or((metadata, ""));
-                let has_more = history_lines < 1000 && history_size.parse::<usize>().unwrap_or(0) > history_lines;
-                let styled_content = styled_content.to_string();
-                let content = strip_ansi(&styled_content);
-                let agent = detect_running_agent(&content, command);
-                // Parsed server-side and only here. If the client parsed too, the
-                // renderer and the committer would drift, and the failure mode is
-                // a card that shows one option and sends another.
-                let picker = picker::parse(&content);
-                let question_queue = picker::question_queue(&content);
-                (StatusCode::OK, Json(CaptureResponse {
-                    content,
-                    has_more,
-                    question_queue,
-                    styled_content: Some(styled_content),
-                    window_closed: false,
-                    agent,
-                    picker,
-                }))
-            } else {
-                (StatusCode::OK, Json(CaptureResponse {
-                    content: String::new(),
-                    has_more: false,
-                    question_queue: None,
-                    styled_content: None,
-                    window_closed: true,
-                    agent: None,
-                    picker: None,
-                }))
-            }
-        }
-        Err(_) => (StatusCode::OK, Json(CaptureResponse {
+    let Some(mut snap) = capture_pane_snapshot(&target, history_lines).await else {
+        return (StatusCode::OK, Json(CaptureResponse {
             content: String::new(),
             has_more: false,
             question_queue: None,
@@ -497,8 +648,27 @@ async fn capture_pane(Json(payload): Json<CaptureRequest>) -> impl IntoResponse 
             window_closed: true,
             agent: None,
             picker: None,
-        })),
+        }));
+    };
+    if snap.agent == Some(AgentKind::Agy) && is_agy_feedback_prompt(&snap.content) {
+        if let Some(refreshed) = auto_skip_agy_feedback_on_capture(&target, history_lines).await {
+            snap = refreshed;
+        }
     }
+    // Parsed server-side and only here. If the client parsed too, the
+    // renderer and the committer would drift, and the failure mode is
+    // a card that shows one option and sends another.
+    let picker = picker::parse(&snap.content);
+    let question_queue = picker::question_queue(&snap.content);
+    (StatusCode::OK, Json(CaptureResponse {
+        content: snap.content,
+        has_more: snap.has_more,
+        question_queue,
+        styled_content: Some(snap.styled_content),
+        window_closed: false,
+        agent: snap.agent,
+        picker,
+    }))
 }
 
 /// Capture the pane with a bounded slice of scrollback. Visible-only capture
@@ -601,31 +771,44 @@ async fn send_keys(target: &str, keys: &[String]) -> Result<(), String> {
 
 // Serialize picker transitions and normal text submission for the same pane.
 // Pin to a pane id so a window reorder cannot redirect an in-flight action.
-async fn lock_host_action(identity: &str) -> tokio::sync::OwnedMutexGuard<()> {
+fn host_action_mutex(identity: &str) -> Arc<tokio::sync::Mutex<()>> {
     type Locks = std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>;
     static LOCKS: std::sync::OnceLock<std::sync::Mutex<Locks>> = std::sync::OnceLock::new();
     let key = hosts::key(identity);
-    let lock = {
-        let mut locks = LOCKS.get_or_init(Default::default).lock().unwrap();
-        locks.retain(|_, lock| lock.strong_count() > 0);
-        if let Some(lock) = locks.get(&key).and_then(|lock| lock.upgrade()) { lock }
-        else {
-            let lock = Arc::new(tokio::sync::Mutex::new(()));
-            locks.insert(key, Arc::downgrade(&lock));
-            lock
-        }
-    };
-    lock.lock_owned().await
+    let mut locks = LOCKS.get_or_init(Default::default).lock().unwrap();
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(&key).and_then(|lock| lock.upgrade()) {
+        lock
+    } else {
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(key, Arc::downgrade(&lock));
+        lock
+    }
 }
 
-async fn lock_pane_action(target: &str) -> Result<(String, tokio::sync::OwnedMutexGuard<()>), String> {
+async fn lock_host_action(identity: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    host_action_mutex(identity).lock_owned().await
+}
+
+async fn resolve_pane_id(target: &str) -> Result<String, String> {
     let output = hosts::tmux().args(["display-message", "-p", "-t", target, "#{pane_id}"])
         .output().await.map_err(|e| e.to_string())?;
     if !output.status.success() { return Err("Could not resolve the selected pane".into()); }
     let pane = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if !pane.starts_with('%') { return Err("Invalid pane identity".into()); }
+    Ok(pane)
+}
+
+async fn lock_pane_action(target: &str) -> Result<(String, tokio::sync::OwnedMutexGuard<()>), String> {
+    let pane = resolve_pane_id(target).await?;
     let guard = lock_host_action(&format!("pane:{pane}")).await;
     Ok((pane, guard))
+}
+
+async fn try_lock_pane_action(target: &str) -> Option<(String, tokio::sync::OwnedMutexGuard<()>)> {
+    let pane = resolve_pane_id(target).await.ok()?;
+    let guard = host_action_mutex(&format!("pane:{pane}")).try_lock_owned().ok()?;
+    Some((pane, guard))
 }
 
 fn question_mode_panes() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
@@ -642,17 +825,23 @@ fn confirm_question_exit(target: &str, pane: &str) -> Result<(), String> {
     Ok(())
 }
 
-async fn return_to_main_prompt(target: &str) -> Result<(), String> {
+async fn return_to_main_prompt(target: &str) -> Result<String, String> {
     for _ in 0..32 {
         let pane = capture_visible(target).await.ok_or("window is gone")?;
-        let Some(key) = picker::codex_question_back_key(&pane) else { return confirm_question_exit(target, &pane) };
+        let Some(key) = picker::codex_question_back_key(&pane) else {
+            confirm_question_exit(target, &pane)?;
+            return Ok(pane);
+        };
         question_mode_panes().lock().unwrap().insert(hosts::key(target));
         send_keys(target, &[key]).await?;
         let mut changed = false;
         for _ in 0..25 {
             tokio::time::sleep(std::time::Duration::from_millis(40)).await;
             let fresh = capture_visible(target).await.ok_or("window is gone")?;
-            if picker::codex_question_back_key(&fresh).is_none() { return confirm_question_exit(target, &fresh) }
+            if picker::codex_question_back_key(&fresh).is_none() {
+                confirm_question_exit(target, &fresh)?;
+                return Ok(fresh);
+            }
             // A previous-question transition changes its progress header. Timer
             // changes alone must not cause repeated back keys against stale UI.
             if picker::parse(&fresh).map(|p| p.fingerprint) != picker::parse(&pane).map(|p| p.fingerprint) {
@@ -702,7 +891,7 @@ async fn picker_close(Json(payload): Json<PickerCloseRequest>) -> impl IntoRespo
         Ok(locked) => locked, Err(error) => return (StatusCode::CONFLICT, Json(ApiResponse { success:false, error:Some(error) })),
     };
     match return_to_main_prompt(&target).await {
-        Ok(()) => (StatusCode::OK, Json(ApiResponse { success: true, error: None })),
+        Ok(_) => (StatusCode::OK, Json(ApiResponse { success: true, error: None })),
         Err(error) => (StatusCode::CONFLICT, Json(ApiResponse { success: false, error: Some(error) })),
     }
 }
@@ -1312,8 +1501,12 @@ async fn send_to_tmux(Json(payload): Json<SendCommand>) -> impl IntoResponse {
         Ok(locked) => locked,
         Err(error) => return (StatusCode::CONFLICT, Json(ApiResponse { success:false, error:Some(error) })),
     };
-    if let Err(error) = return_to_main_prompt(&session).await {
-        return (StatusCode::CONFLICT, Json(ApiResponse { success: false, error: Some(error) }));
+    let pane = match return_to_main_prompt(&session).await {
+        Ok(pane) => pane,
+        Err(error) => return (StatusCode::CONFLICT, Json(ApiResponse { success: false, error: Some(error) })),
+    };
+    if is_agy_feedback_prompt(&pane) {
+        dismiss_agy_feedback_before_send(&session).await;
     }
 
     let command = payload.command;
@@ -3611,10 +3804,10 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        collect_project_dirs, detect_agent, detect_running_agent, ensure_instruction_links, launch_command,
-        parse_eunice_models, parse_working, requested_agent, requested_model,
-        requested_session, strip_ansi, trust_prompt_answer, validate_kill_target,
-        validate_model, validate_window_name, Agent, AgentKind,
+        collect_project_dirs, detect_agent, detect_running_agent, ensure_instruction_links,
+        is_agy_feedback_prompt, launch_command, parse_eunice_models, parse_working,
+        requested_agent, requested_model, requested_session, strip_ansi, trust_prompt_answer,
+        validate_kill_target, validate_model, validate_window_name, Agent, AgentKind,
     };
 
     #[test]
@@ -3960,6 +4153,110 @@ Enter or y to trust · n or Esc to quit
     fn agy_cancel_footer_without_a_spinner_line_is_still_working() {
         let pane = "> hi\n────\n>\n────\nesc to cancel                                             Gemini 3.8 Flash · high\n";
         assert_eq!(parse_working(pane), Some(("Working".to_string(), String::new())));
+    }
+
+    // --- AGY inline feedback survey ---
+
+    const AGY_FEEDBACK_LIVE: &str = "\
+  Fixed and deployed.
+
+ How's the CLI experience so far? Help us improve:
+ [1] Good  [2] Fine  [3] Bad  [0] Skip
+
+? for shortcuts                                    auto · Gemini 4 Neon · medium
+";
+
+    #[test]
+    fn detects_live_agy_feedback_survey() {
+        assert!(is_agy_feedback_prompt(AGY_FEEDBACK_LIVE));
+        // Tall tmux panes pad below the footer with blank rows.
+        let padded = format!("{}{}", AGY_FEEDBACK_LIVE, "\n".repeat(40));
+        assert!(is_agy_feedback_prompt(&padded));
+    }
+
+    #[test]
+    fn detects_wrapped_and_background_task_agy_feedback_survey() {
+        let wrapped = "\
+  Done.
+
+ How's the CLI experience so far?
+ Help us improve:
+ [1] Good  [2] Fine  [3] Bad
+ [0] Skip
+
+? for shortcuts         Gemini 4 Neon
+";
+        assert!(is_agy_feedback_prompt(wrapped));
+
+        let with_bg_task = "\
+  Done.
+
+ How's the CLI experience so far? Help us improve:
+ [1] Good  [2] Fine  [3] Bad  [0] Skip
+
+  ● [08:57:07] sleep 25 && echo done running
+────
+? for shortcuts                      Gemini 4 Neon · high · 1 task(s) · /tasks
+";
+        assert!(is_agy_feedback_prompt(with_bg_task));
+    }
+
+    #[test]
+    fn ignores_quoted_or_non_live_agy_feedback_survey() {
+        // Quoted in the transcript above AGY's normal idle composer.
+        let quoted_idle = "\
+> please skip this when it appears:
+   How's the CLI experience so far? Help us improve:
+   [1] Good  [2] Fine  [3] Bad  [0] Skip
+
+  Done!
+────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                       auto · Gemini 4 Neon · xhigh
+";
+        assert!(!is_agy_feedback_prompt(quoted_idle));
+
+        // Typed directly inside the composer box.
+        let inside_composer = "\
+────────────────────────────────────────────────────────────────────────────────
+> How's the CLI experience so far? Help us improve:
+  [1] Good  [2] Fine  [3] Bad  [0] Skip
+────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                       auto · Gemini 4 Neon · xhigh
+";
+        assert!(!is_agy_feedback_prompt(inside_composer));
+
+        // Busy AGY footer (`esc to cancel`) must never trigger a `0`.
+        let busy = "\
+ How's the CLI experience so far? Help us improve:
+ [1] Good  [2] Fine  [3] Bad  [0] Skip
+
+esc to cancel                                      auto · Gemini 4 Neon · medium
+";
+        assert!(!is_agy_feedback_prompt(busy));
+
+        // Claude's bare `? for shortcuts` footer or a shell prompt must not match.
+        let claude = "\
+ How's the CLI experience so far? Help us improve:
+ [1] Good  [2] Fine  [3] Bad  [0] Skip
+
+  ? for shortcuts
+";
+        assert!(!is_agy_feedback_prompt(claude));
+        assert!(!is_agy_feedback_prompt("$ echo done\n$ "));
+
+        // Normal idle AGY composer with a background task strip must not match.
+        let idle_with_bg = "\
+  Done.
+────
+>
+────
+  ● [08:57:07] sleep 25 && echo done running
+────
+? for shortcuts                      Gemini 4 Neon · high · 1 task(s) · /tasks
+";
+        assert!(!is_agy_feedback_prompt(idle_with_bg));
     }
 
     #[test]

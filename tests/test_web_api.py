@@ -23,6 +23,21 @@ s = json.loads(path.read_text())
 a = sys.argv[1:]
 def pane():
     if 'capture_text' in s: return s['capture_text']
+    if s['mode'] == 'agy_feedback':
+        return (
+            "  Fixed and deployed.\n\n"
+            " How's the CLI experience so far? Help us improve:\n"
+            " [1] Good  [2] Fine  [3] Bad  [0] Skip\n\n"
+            "? for shortcuts                                    auto · Gemini 4 Neon · medium\n"
+        )
+    if s['mode'] == 'agy_idle':
+        return (
+            "  Fixed and deployed.\n\n"
+            "────────────────────────────────────────────────────────────\n"
+            ">\n"
+            "────────────────────────────────────────────────────────────\n"
+            "? for shortcuts                                    auto · Gemini 4 Neon · medium\n"
+        )
     if s['mode'] == 'agy':
         p = (root / ('agy-final.txt' if s['question'] == 2 else 'agy.txt')).read_text()
         p = p.replace('> 1.', '  1.')
@@ -36,7 +51,7 @@ def pane():
     if s['cursor'] == 2: p = p.replace('› 1.', '  1.').replace('  3. Other', '› 3. ' + (s.get('draft') or 'Type your answer'))
     return p
 if a[0] == 'display-message':
-    if a[-1] == '#{pane_id}': print('%1')
+    if a[-1] == '#{pane_id}': print(s.get('pane_id', '%1'))
     elif ';' in a:
         print('1200\t' + s.get('foreground', 'codex'))
         print(pane(), end='')
@@ -53,6 +68,9 @@ elif a[0] == 'send-keys':
             s['last_paste'] = time.monotonic()
             if s.get('advance_during_paste'): s['question'] += 1
 
+    elif s['mode'] == 'agy_feedback' and keys == ['0']:
+        if not s.get('ignore_skip'):
+            s['mode'] = 'agy_idle'
     elif s['mode'] == 'agy':
         if keys == ['Down']: s['cursor'] += 1
         elif keys == ['Up']: s['cursor'] -= 1
@@ -228,7 +246,47 @@ with tempfile.TemporaryDirectory(prefix='tmux-terminal-api-') as directory:
         chosen = request('/api/picker/select', {'target': '0:1', 'fingerprint': fp, 'index': 0})[2]
         assert chosen['outcome'] == 'committed', chosen
         assert json.loads(state_file.read_text())['keys'] == [['Down'], ['Enter'], ['Enter']]
-        print('HTTP checks passed: versioned caching, history limits, queued questions, AGY selection, safe text submission, and stale-answer rejection.')
+        # AGY inline CLI experience survey auto-skips with a single `0` on capture
+        # and returns the already-dismissed idle composer pane.
+        state = dict(mode='agy_feedback', question=1, cursor=0, keys=[], text=[], foreground='agy', pane_id='%10')
+        state_file.write_text(json.dumps(state))
+        capture = request('/api/capture', {'target': '0:1'})[2]
+        assert capture['agent'] == 'agy'
+        assert '[0] Skip' not in capture['content'] and '>\n' in capture['content'], capture
+        assert json.loads(state_file.read_text())['keys'] == [['0']]
+        # Quoting the survey above an idle composer must never send `0`.
+        quoted = (
+            "  How's the CLI experience so far? Help us improve:\n"
+            "  [1] Good  [2] Fine  [3] Bad  [0] Skip\n\n"
+            "────────────────────────────────────────────────────────────\n"
+            ">\n"
+            "────────────────────────────────────────────────────────────\n"
+            "? for shortcuts                                    auto · Gemini 4 Neon · medium\n"
+        )
+        state = dict(mode='agy_idle', question=1, cursor=0, keys=[], text=[], foreground='agy', pane_id='%11', capture_text=quoted)
+        state_file.write_text(json.dumps(state))
+        assert request('/api/capture', {'target': '0:1'})[2]['content'] == quoted
+        assert json.loads(state_file.read_text())['keys'] == []
+        # A non-AGY foreground process displaying the same text must never receive `0`.
+        state = dict(mode='agy_feedback', question=1, cursor=0, keys=[], text=[], foreground='bash', pane_id='%12')
+        state_file.write_text(json.dumps(state))
+        assert '[0] Skip' in request('/api/capture', {'target': '0:1'})[2]['content']
+        assert json.loads(state_file.read_text())['keys'] == []
+        # Per-pane cooldown prevents repeated `0` sends if AGY lags or ignores it.
+        state = dict(mode='agy_feedback', question=1, cursor=0, keys=[], text=[], foreground='agy', pane_id='%13', ignore_skip=True)
+        state_file.write_text(json.dumps(state))
+        assert '[0] Skip' in request('/api/capture', {'target': '0:1'})[2]['content']
+        assert '[0] Skip' in request('/api/capture', {'target': '0:1'})[2]['content']
+        assert json.loads(state_file.read_text())['keys'] == [['0']]
+        # If the survey appears between polls right before `/api/send`, dismiss it
+        # with `0` before typing the user's message.
+        state = dict(mode='agy_feedback', question=1, cursor=0, keys=[], text=[], foreground='agy', pane_id='%14')
+        state_file.write_text(json.dumps(state))
+        assert request('/api/send', {'session': '0:1', 'command': 'hello agy'})[2]['success']
+        state = json.loads(state_file.read_text())
+        assert state['keys'] == [['0'], ['-l', 'hello agy'], ['Enter'], ['Enter'], ['Enter']], state['keys']
+        assert state['text'] == [{'mode': 'agy_idle', 'text': 'hello agy'}]
+        print('HTTP checks passed: versioned caching, history limits, queued questions, AGY selection, AGY feedback auto-skip, safe text submission, and stale-answer rejection.')
     except Exception:
         log.flush(); log.seek(0); print(log.read()[-3000:])
         raise
