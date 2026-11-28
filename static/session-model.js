@@ -145,6 +145,9 @@
         .agent-indicator[data-update-ready="true"] {
             box-shadow: inset 0 -2px 0 #fff;
         }
+        :root[data-theme="dark"] .agent-indicator[data-update-ready="true"] {
+            box-shadow: inset 0 -2px 0 #5c5cff;
+        }
         .agent-indicator:disabled {
             opacity: 0.65;
             cursor: wait;

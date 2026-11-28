@@ -3,7 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta name="theme-color" content="#ffffff" id="themeColorMeta">
     <title>TMUX TERMINAL</title>
+    <script>try{if(localStorage.getItem('tmux-theme')==='dark'){document.documentElement.dataset.theme='dark';var m=document.getElementById('themeColorMeta');if(m)m.content='#111318';}}catch(e){}</script>
     <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -165,6 +167,11 @@
                     <span class="action-icon">M</span>
                     <span class="action-label" id="menuToggleMasterLabel">Unhide MASTER</span>
                     <span class="action-shortcut">Filter</span>
+                </button>
+                <button class="action-menu-item" id="menuToggleTheme" role="switch" aria-checked="false">
+                    <span class="action-icon" id="menuToggleThemeIcon">&#x263E;</span>
+                    <span class="action-label">Dark Mode</span>
+                    <span class="action-toggle" id="menuToggleThemeState">OFF</span>
                 </button>
                 <button class="action-menu-item" id="menuRefresh">
                     <span class="action-icon">&#x27F3;</span>

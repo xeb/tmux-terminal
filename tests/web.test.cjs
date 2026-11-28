@@ -371,3 +371,67 @@ test('multiline wrapped URLs reassemble into a single working href across all li
     assert.deepEqual(hrefs(12), ['https://example.com/very/long/path/that/hard/wraps/at/eighty/columns/in/a/plain/shell/output?foo=1&amp;bar=2']);
     assert.match(children[12].innerHTML, /<\/a>\.$/);
 });
+
+test('dark mode preserves XTerm ANSI colors, boldColors promotion, 256/truecolor, and re-renders live on toggle', () => {
+    const children = [];
+    const element = {
+        scrollHeight: 100, scrollTop: 100, clientHeight: 100,
+        get childNodes() { return children; },
+        get firstChild() { return children[0] || null; },
+        replaceChildren() { children.length = 0; },
+        insertBefore(node, cursor) {
+            const existing = children.indexOf(node);
+            if (existing >= 0) children.splice(existing, 1);
+            const idx = cursor ? children.indexOf(cursor) : -1;
+            if (idx >= 0) children.splice(idx, 0, node);
+            else children.push(node);
+        },
+    };
+    const document = {
+        createElement(tag) {
+            const node = {
+                tag, className: '', innerHTML: '', isConnected: true,
+                get nextSibling() {
+                    const i = children.indexOf(node);
+                    return i >= 0 ? (children[i + 1] || null) : null;
+                },
+                remove() {
+                    const i = children.indexOf(node);
+                    if (i >= 0) children.splice(i, 1);
+                    node.isConnected = false;
+                },
+            };
+            return node;
+        },
+    };
+    const context = vm.createContext({ document });
+    vm.runInContext(
+        fs.readFileSync('static/terminal.js', 'utf8') +
+        '\nglobalThis.render = renderTerminalOutput; globalThis.state = freshAnsiState; globalThis.Renderer = TerminalRenderer;',
+        context,
+    );
+
+    // XTerm default 16-color palette & boldColors promotion (bold SGR 34 -> color12 #5c5cff, bold SGR 33 -> #ffff00)
+    assert.match(context.render('\x1b[32m●\x1b[0m', context.state(), null, 'dark'), /color:rgb\(0,205,0\)/);
+    assert.match(context.render('\x1b[1;33mExplored\x1b[0m', context.state(), null, 'dark'), /color:rgb\(255,255,0\);font-weight:700/);
+    assert.match(context.render('\x1b[1;34m> prompt\x1b[0m', context.state(), null, 'dark'), /color:rgb\(92,92,255\);font-weight:700/);
+    assert.match(context.render('\x1b[37mThought\x1b[0m', context.state(), null, 'dark'), /color:rgb\(229,229,229\)/);
+    assert.match(context.render('\x1b[90mrule\x1b[0m', context.state(), null, 'dark'), /color:rgb\(127,127,127\)/);
+    // 256-color RGB cube and 24-bit truecolor stay full color in dark mode
+    assert.match(context.render('\x1b[38;5;69mblue\x1b[0m', context.state(), null, 'dark'), /color:rgb\(95,135,255\)/);
+    assert.match(context.render('\x1b[38;2;222;166;99morange\x1b[0m', context.state(), null, 'dark'), /color:rgb\(222,166,99\)/);
+    // Bright background with default foreground gets dark ink for contrast
+    assert.match(context.render('\x1b[42mstatus\x1b[0m', context.state(), null, 'dark'), /color:#111318;background-color:rgb\(0,205,0\)/);
+    // Reverse video swaps dark terminal bg/fg cleanly
+    assert.match(context.render('\x1b[7mrev\x1b[0m', context.state(), null, 'dark'), /color:var\(--terminal-bg\);background-color:var\(--matrix-green\)/);
+
+    // Live theme switch on TerminalRenderer immediately re-renders cached text
+    const renderer = new context.Renderer(element);
+    renderer.render('\x1b[32m●\x1b[39m \x1b[1m\x1b[33mExplored\x1b[0m', true);
+    assert.match(children[0].innerHTML, /color:rgb\(107,107,107\)/); // monochrome green in light mode
+    renderer.setTheme('dark');
+    assert.match(children[0].innerHTML, /color:rgb\(0,205,0\)/); // full XTerm green in dark mode
+    assert.match(children[0].innerHTML, /color:rgb\(255,255,0\)/); // bold XTerm yellow in dark mode
+    renderer.setTheme('light');
+    assert.match(children[0].innerHTML, /color:rgb\(107,107,107\)/);
+});

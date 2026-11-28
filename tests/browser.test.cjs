@@ -339,6 +339,25 @@ for (const engine of ['chromium', 'webkit']) {
             assert.ok(r.top >= r.parentTop && r.bottom <= r.parentBottom + 1, `text answer control clipped: ${JSON.stringify(r)}`);
         }
         await page.screenshot({ path: `/tmp/tmux-terminal-keyboard-text-${engine}.png` });
+        await page.locator('#menuBtn').click();
+        await page.locator('#menuToggleTheme').click();
+        const darkState = await page.evaluate(() => ({
+            attr: document.documentElement.dataset.theme,
+            stored: localStorage.getItem('tmux-theme'),
+            bg: getComputedStyle(document.querySelector('.output-frame')).backgroundColor,
+            fg: getComputedStyle(document.getElementById('outputContent')).color,
+        }));
+        assert.equal(darkState.attr, 'dark');
+        assert.equal(darkState.stored, 'dark');
+        assert.equal(darkState.bg, 'rgb(17, 19, 24)');
+        assert.equal(darkState.fg, 'rgb(232, 234, 237)');
+        await page.locator('#menuBtn').click();
+        assert.equal(await page.locator('#menuToggleTheme').getAttribute('aria-checked'), 'true');
+        assert.equal(await page.locator('#menuToggleThemeState').textContent(), 'ON');
+        await page.locator('#menuToggleTheme').click();
+        assert.equal(await page.evaluate(() => document.documentElement.dataset.theme || null), null);
+        assert.equal(await page.evaluate(() => localStorage.getItem('tmux-theme')), 'light');
+
         const stopped = await page.evaluate(() => {
             window.dispatchEvent(new Event('offline'));
             return [capturePoller, statusPoller, windowsPoller].every(p => !p.running);

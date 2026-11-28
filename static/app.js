@@ -45,7 +45,34 @@ let historyLines = 200;
 let hasMoreHistory = false;
 let historyLoading = false;
 const loadOlderBtn = document.getElementById('loadOlderBtn');
-const terminalRenderer = new TerminalRenderer(outputContent);
+const THEME_KEY = 'tmux-theme';
+let currentTheme = localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light';
+const terminalRenderer = new TerminalRenderer(outputContent, { theme: currentTheme });
+
+function syncThemeToggleUI() {
+    const isDark = currentTheme === 'dark';
+    const btn = document.getElementById('menuToggleTheme');
+    const stateEl = document.getElementById('menuToggleThemeState');
+    if (btn) btn.setAttribute('aria-checked', String(isDark));
+    if (stateEl) stateEl.textContent = isDark ? 'ON' : 'OFF';
+}
+
+function applyTheme(theme, announce = false) {
+    currentTheme = theme === 'dark' ? 'dark' : 'light';
+    if (currentTheme === 'dark') {
+        document.documentElement.dataset.theme = 'dark';
+    } else {
+        delete document.documentElement.dataset.theme;
+    }
+    const meta = document.getElementById('themeColorMeta');
+    if (meta) meta.content = currentTheme === 'dark' ? '#111318' : '#ffffff';
+    terminalRenderer.setTheme(currentTheme);
+    syncThemeToggleUI();
+    if (announce) {
+        showStatus(currentTheme === 'dark' ? 'DARK MODE ON' : 'LIGHT MODE ON', 'success');
+    }
+}
+applyTheme(currentTheme, false);
 let prefixMode = false;
 let prefixTimeout = null;
 let modalSelectedIndex = 0;
@@ -2530,6 +2557,7 @@ function openActionMenu() {
     // so it cannot drift out of sync with stored state.
     document.getElementById('menuToggleMasterLabel').textContent =
         showMaster ? 'Hide MASTER' : 'Unhide MASTER';
+    syncThemeToggleUI();
     actionMenuModal.classList.add('show');
 }
 function closeActionMenu() { actionMenuModal.classList.remove('show'); focusCommandInput(); }
@@ -2566,6 +2594,12 @@ document.getElementById('menuToggleMaster').addEventListener('click', () => {
     localStorage.setItem(SHOW_MASTER_KEY, String(showMaster));
     renderWindowOptions();
     showStatus(showMaster ? 'MASTER SHOWN' : 'MASTER HIDDEN', 'success');
+});
+document.getElementById('menuToggleTheme').addEventListener('click', () => {
+    closeActionMenu();
+    const next = currentTheme === 'dark' ? 'light' : 'dark';
+    localStorage.setItem(THEME_KEY, next);
+    applyTheme(next, true);
 });
 document.getElementById('menuSendCtrlC').addEventListener('click', () => { closeActionMenu(); sendKeyToTmux('C-c'); });
 document.getElementById('menuHelp').addEventListener('click', () => { closeActionMenu(); openHelpModal(); });

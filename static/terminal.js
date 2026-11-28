@@ -71,10 +71,10 @@ function linkifyTerminalOutput(text) {
 }
 
 // tmux's `capture-pane -e` preserves the SGR attributes painted by a
-// terminal app. Codex uses a true-colour background for its composer
-// and user-message pills; the old plain capture discarded that entire
-// layer. Preserve contrast and background shape but convert every ANSI
-// colour to gray so the web view remains intentionally monochrome.
+// terminal app. In Light Mode, preserve contrast and background shape while
+// converting every ANSI colour to gray so the light view stays monochrome.
+// In Dark Mode, render the standard XTerm-color 16/256/truecolor ANSI palette
+// on a black (#111318) background matching the localhost X11 xterm display.
 const ANSI_16 = [
     [17, 17, 17], [165, 29, 45], [35, 134, 54], [154, 103, 0],
     [36, 87, 197], [143, 42, 163], [8, 127, 140], [196, 196, 196],
@@ -82,21 +82,36 @@ const ANSI_16 = [
     [9, 105, 218], [191, 57, 137], [5, 152, 168], [255, 255, 255],
 ];
 
+// Standard Debian/Ubuntu XTerm-color defaults (color0..color15).
+const XTERM_ANSI_16 = [
+    [0, 0, 0], [205, 0, 0], [0, 205, 0], [205, 205, 0],
+    [0, 0, 238], [205, 0, 205], [0, 205, 205], [229, 229, 229],
+    [127, 127, 127], [255, 0, 0], [0, 255, 0], [255, 255, 0],
+    [92, 92, 255], [255, 0, 255], [0, 255, 255], [255, 255, 255],
+];
+
+function rgbColor(r, g, b) {
+    return `rgb(${r},${g},${b})`;
+}
+
 function monochromeColor(r, g, b) {
     const shade = Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b);
     return `rgb(${shade},${shade},${shade})`;
 }
 
-function ansiColor(index) {
+function ansiColor(index, theme = 'light') {
     if (!Number.isInteger(index) || index < 0 || index > 255) return null;
-    if (index < 16) return monochromeColor(...ANSI_16[index]);
+    const isDark = theme === 'dark';
+    if (index < 16) {
+        return isDark ? rgbColor(...XTERM_ANSI_16[index]) : monochromeColor(...ANSI_16[index]);
+    }
     if (index < 232) {
         const n = index - 16;
         const values = [0, 95, 135, 175, 215, 255];
         const r = values[Math.floor(n / 36)];
         const g = values[Math.floor((n % 36) / 6)];
         const b = values[n % 6];
-        return monochromeColor(r, g, b);
+        return isDark ? rgbColor(r, g, b) : monochromeColor(r, g, b);
     }
     const grey = 8 + (index - 232) * 10;
     return `rgb(${grey},${grey},${grey})`;
@@ -104,12 +119,13 @@ function ansiColor(index) {
 
 function freshAnsiState() {
     return {
-        fg: null, bg: null, bold: false, dim: false, italic: false,
+        fg: null, fgIndex: null, bg: null, bold: false, dim: false, italic: false,
         underline: false, strike: false, reverse: false,
     };
 }
 
-function applySgr(state, rawParams) {
+function applySgr(state, rawParams, theme = 'light') {
+    const isDark = theme === 'dark';
     const values = (rawParams || '0')
         .replace(/:/g, ';')
         .split(';')
@@ -128,22 +144,30 @@ function applySgr(state, rawParams) {
         else if (code === 24) state.underline = false;
         else if (code === 27) state.reverse = false;
         else if (code === 29) state.strike = false;
-        else if (code >= 30 && code <= 37) state.fg = ansiColor(code - 30);
-        else if (code >= 90 && code <= 97) state.fg = ansiColor(code - 90 + 8);
-        else if (code === 39) state.fg = null;
-        else if (code >= 40 && code <= 47) state.bg = ansiColor(code - 40);
-        else if (code >= 100 && code <= 107) state.bg = ansiColor(code - 100 + 8);
+        else if (code >= 30 && code <= 37) {
+            state.fgIndex = code - 30;
+            state.fg = ansiColor(code - 30, theme);
+        } else if (code >= 90 && code <= 97) {
+            state.fgIndex = code - 90 + 8;
+            state.fg = ansiColor(code - 90 + 8, theme);
+        } else if (code === 39) {
+            state.fgIndex = null;
+            state.fg = null;
+        } else if (code >= 40 && code <= 47) state.bg = ansiColor(code - 40, theme);
+        else if (code >= 100 && code <= 107) state.bg = ansiColor(code - 100 + 8, theme);
         else if (code === 49) state.bg = null;
         else if ((code === 38 || code === 48) && values[i + 1] === 5) {
-            const color = ansiColor(values[i + 2]);
-            if (code === 38) state.fg = color;
+            const color = ansiColor(values[i + 2], theme);
+            if (code === 38) { state.fgIndex = null; state.fg = color; }
             else state.bg = color;
             i += 2;
         } else if ((code === 38 || code === 48) && values[i + 1] === 2) {
             const rgb = values.slice(i + 2, i + 5);
             if (rgb.length === 3 && rgb.every(v => Number.isInteger(v) && v >= 0 && v <= 255)) {
-                const color = monochromeColor(rgb[0], rgb[1], rgb[2]);
-                if (code === 38) state.fg = color;
+                const color = isDark
+                    ? rgbColor(rgb[0], rgb[1], rgb[2])
+                    : monochromeColor(rgb[0], rgb[1], rgb[2]);
+                if (code === 38) { state.fgIndex = null; state.fg = color; }
                 else state.bg = color;
             }
             i += 4;
@@ -151,37 +175,56 @@ function applySgr(state, rawParams) {
     }
 }
 
-function ansiStyle(state) {
+function ansiStyle(state, theme = 'light') {
     let fg = state.fg;
     let bg = state.bg;
-    if (state.reverse) {
-        const oldFg = fg || 'var(--matrix-dim)';
-        fg = bg || 'var(--terminal-bg)';
-        bg = oldFg;
-    }
-    // Codex normally chooses a composer tint against the terminal's
-    // own palette. The web view has a fixed light palette, so supply a
-    // black/white foreground when a captured background would
-    // otherwise leave default text without reliable contrast.
-    if (bg && !fg) {
-        const match = bg.match(/^rgb\((\d+),(\d+),(\d+)\)$/);
-        if (match) fg = Number(match[1]) < 128 ? '#fff' : '#111';
-    }
-    // ANSI white includes normal white (palette 7), bright white, and the
-    // cream/near-white colors and light-gray status text used by Hermes.
-    // Resolve reverse video first so only the displayed foreground changes,
-    // never the captured ANSI state.
-    const foreground = fg?.match(/^rgb\((\d+),(\d+),(\d+)\)$/);
-    if (fg === '#fff' || fg === 'var(--terminal-bg)'
-            || (foreground && Number(foreground[1]) >= 188)) {
-        fg = '#000';
-        // Keep formerly white-on-dark highlights legible as black-on-light.
-        const background = bg?.match(/^rgb\((\d+),(\d+),(\d+)\)$/);
-        if (background && Number(background[1]) < 128) {
-            const shade = 255 - Number(background[1]);
-            bg = `rgb(${shade},${shade},${shade})`;
-        } else if (bg === 'var(--matrix-dim)') {
-            bg = 'var(--terminal-bg)';
+    if (theme === 'dark') {
+        // Match xterm's default boldColors behavior: bold + SGR 30..37 promotes to bright 8..15.
+        if (state.bold && state.fgIndex !== null && state.fgIndex < 8) {
+            fg = rgbColor(...XTERM_ANSI_16[state.fgIndex + 8]);
+        }
+        if (state.reverse) {
+            const oldFg = fg || 'var(--matrix-green)';
+            fg = bg || 'var(--terminal-bg)';
+            bg = oldFg;
+        }
+        if (bg && !fg) {
+            const match = bg.match(/^rgb\((\d+),(\d+),(\d+)\)$/);
+            if (match) {
+                const lum = 0.2126 * Number(match[1]) + 0.7152 * Number(match[2]) + 0.0722 * Number(match[3]);
+                if (lum >= 128) fg = '#111318';
+            }
+        }
+    } else {
+        if (state.reverse) {
+            const oldFg = fg || 'var(--matrix-dim)';
+            fg = bg || 'var(--terminal-bg)';
+            bg = oldFg;
+        }
+        // Codex normally chooses a composer tint against the terminal's
+        // own palette. The web view has a fixed light palette, so supply a
+        // black/white foreground when a captured background would
+        // otherwise leave default text without reliable contrast.
+        if (bg && !fg) {
+            const match = bg.match(/^rgb\((\d+),(\d+),(\d+)\)$/);
+            if (match) fg = Number(match[1]) < 128 ? '#fff' : '#111';
+        }
+        // ANSI white includes normal white (palette 7), bright white, and the
+        // cream/near-white colors and light-gray status text used by Hermes.
+        // Resolve reverse video first so only the displayed foreground changes,
+        // never the captured ANSI state.
+        const foreground = fg?.match(/^rgb\((\d+),(\d+),(\d+)\)$/);
+        if (fg === '#fff' || fg === 'var(--terminal-bg)'
+                || (foreground && Number(foreground[1]) >= 188)) {
+            fg = '#000';
+            // Keep formerly white-on-dark highlights legible as black-on-light.
+            const background = bg?.match(/^rgb\((\d+),(\d+),(\d+)\)$/);
+            if (background && Number(background[1]) < 128) {
+                const shade = 255 - Number(background[1]);
+                bg = `rgb(${shade},${shade},${shade})`;
+            } else if (bg === 'var(--matrix-dim)') {
+                bg = 'var(--terminal-bg)';
+            }
         }
     }
     const css = [];
@@ -200,8 +243,9 @@ function ansiStyle(state) {
 const AGY_PROMPT_FG = ansiColor(4);
 const AGY_THOUGHT_FG = ansiColor(7);
 const AGY_TOOL_FGS = new Set([ansiColor(1), ansiColor(2), ansiColor(3)]);
+const AGY_TOOL_INDICES = new Set([1, 2, 3]);
 
-function parseTerminalLine(text, state = freshAnsiState(), meta = null) {
+function parseTerminalLine(text, state = freshAnsiState(), meta = null, theme = 'light') {
     const runs = [];
     let plain = '';
 
@@ -209,7 +253,7 @@ function parseTerminalLine(text, state = freshAnsiState(), meta = null) {
         if (!plain) return;
         runs.push({
             text: plain,
-            style: ansiStyle(state),
+            style: ansiStyle(state, theme),
             underline: state.underline,
             styled: Boolean(state.underline || state.fg !== null || state.bg !== null),
         });
@@ -226,12 +270,14 @@ function parseTerminalLine(text, state = freshAnsiState(), meta = null) {
                 if (meta) {
                     meta.plain += ch;
                     if (ch !== ' ' && ch !== '\t' && ch !== '\n') {
+                        const isSgr37 = state.fgIndex === 7 || state.fg === AGY_THOUGHT_FG;
                         if (!meta.seenChar) {
                             meta.seenChar = true;
                             meta.firstFg = state.fg;
+                            meta.firstFgIndex = state.fgIndex;
                             meta.firstBold = state.bold;
-                            meta.allSgr37 = state.fg === AGY_THOUGHT_FG;
-                        } else if (meta.allSgr37 && state.fg !== AGY_THOUGHT_FG) {
+                            meta.allSgr37 = isSgr37;
+                        } else if (meta.allSgr37 && !isSgr37) {
                             meta.allSgr37 = false;
                         }
                     }
@@ -250,7 +296,7 @@ function parseTerminalLine(text, state = freshAnsiState(), meta = null) {
                 end += 1;
             }
             if (end >= text.length) break;
-            if (text[end] === 'm') applySgr(state, text.slice(i + 2, end));
+            if (text[end] === 'm') applySgr(state, text.slice(i + 2, end), theme);
             i = end + 1;
             continue;
         }
@@ -301,8 +347,8 @@ function renderRunsToHtml(runs, urlOverride = null) {
     return html;
 }
 
-function renderTerminalOutput(text, state = freshAnsiState(), meta = null) {
-    return renderRunsToHtml(parseTerminalLine(text, state, meta));
+function renderTerminalOutput(text, state = freshAnsiState(), meta = null, theme = 'light') {
+    return renderRunsToHtml(parseTerminalLine(text, state, meta, theme));
 }
 
 function endsWithUrlConnector(url) {
@@ -512,12 +558,14 @@ function classifyAgyRow(meta, phase) {
     if (/^\s*(\? for shortcuts|esc to cancel)\s{2,}\S/.test(plain)) {
         return { phase: 'idle', rowClass: '' };
     }
-    if ((plain.startsWith('> ') && meta.firstFg === AGY_PROMPT_FG)
-            || (phase === 'prompt' && plain.startsWith('  ') && meta.firstFg === AGY_PROMPT_FG && meta.firstBold)) {
+    const isPromptFg = meta.firstFgIndex === 4 || meta.firstFg === AGY_PROMPT_FG;
+    const isToolFg = AGY_TOOL_INDICES.has(meta.firstFgIndex) || AGY_TOOL_FGS.has(meta.firstFg);
+    if ((plain.startsWith('> ') && isPromptFg)
+            || (phase === 'prompt' && plain.startsWith('  ') && isPromptFg && meta.firstBold)) {
         return { phase: 'prompt', rowClass: 'agy-prompt' };
     }
     const isThoughtHdr = atCol0 && /^[▸▾○]\s+Thought for\b/.test(trimmed);
-    const isTool = atCol0 && /^[●○]\s+\S/.test(trimmed) && AGY_TOOL_FGS.has(meta.firstFg);
+    const isTool = atCol0 && /^[●○]\s+\S/.test(trimmed) && isToolFg;
     const isMoreActions = atCol0 && /^…\s+\d+\s+more action/.test(trimmed);
     const isSpinner = atCol0 && /^[\u2800-\u28FF]\s+\S.+\.\.\.$/.test(trimmed);
     const isTip = atCol0 && trimmed.startsWith('└ Tip:');
@@ -547,12 +595,28 @@ function classifyAgyRow(meta, phase) {
 // the transcript above it. The incoming ANSI state is part of the cache key:
 // tmux can leave an attribute active across a newline.
 class TerminalRenderer {
-    constructor(element) {
+    constructor(element, { theme = 'light' } = {}) {
         this.element = element;
+        this.theme = theme === 'dark' ? 'dark' : 'light';
         this.rows = [];
         this.cache = new Map();
         this.text = null;
         this.following = true;
+    }
+
+    setTheme(theme) {
+        const next = theme === 'dark' ? 'dark' : 'light';
+        if (this.theme === next) return;
+        this.theme = next;
+        const previousText = this.text;
+        const wasFollowing = this.following;
+        this.element.replaceChildren();
+        this.rows = [];
+        this.cache.clear();
+        this.text = null;
+        if (previousText !== null) {
+            this.render(previousText, wasFollowing);
+        }
     }
 
     reset() {
@@ -579,13 +643,14 @@ class TerminalRenderer {
         const nextCache = new Map();
         let state = freshAnsiState();
         let agyPhase = 'idle';
+        const theme = this.theme;
         const parsedLines = lines.map(line => {
-            const baseKey = agyPhase + '\0' + JSON.stringify(state) + '\0' + line;
+            const baseKey = theme + '\0' + agyPhase + '\0' + JSON.stringify(state) + '\0' + line;
             let parsed = this.cache.get(baseKey) || nextCache.get(baseKey);
             if (!parsed) {
                 const stateCopy = { ...state };
-                const meta = { plain: '', seenChar: false, firstFg: null, firstBold: false, allSgr37: false };
-                const runs = parseTerminalLine(line, stateCopy, meta);
+                const meta = { plain: '', seenChar: false, firstFg: null, firstFgIndex: null, firstBold: false, allSgr37: false };
+                const runs = parseTerminalLine(line, stateCopy, meta, theme);
                 const { phase: nextPhase, rowClass } = classifyAgyRow(meta, agyPhase);
                 const defaultHtml = renderRunsToHtml(runs);
                 parsed = {
