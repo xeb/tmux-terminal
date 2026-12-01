@@ -38,6 +38,16 @@ def pane():
             "────────────────────────────────────────────────────────────\n"
             "? for shortcuts                                    auto · Gemini 4 Neon · medium\n"
         )
+    if s['mode'] == 'agy_queued':
+        return (
+            "⠇ Service logs show comment fetch requests... 4s\n"
+            "└ Tip: In /diff, press c to add inline comments and send them as feedback.\n"
+            "▸ oh, you already did. (alt+m to send immediately)\n"
+            "────────────────────────────────────────────────────────────\n"
+            ">\n"
+            "────────────────────────────────────────────────────────────\n"
+            "  Press up to edit queued messages               auto · Gemini 4 Neon · xhigh\n"
+        )
     if s['mode'] == 'agy':
         p = (root / ('agy-final.txt' if s['question'] == 2 else 'agy.txt')).read_text()
         p = p.replace('> 1.', '  1.')
@@ -71,6 +81,8 @@ elif a[0] == 'send-keys':
     elif s['mode'] == 'agy_feedback' and keys == ['0']:
         if not s.get('ignore_skip'):
             s['mode'] = 'agy_idle'
+    elif s['mode'] == 'agy_queued' and keys == ['M-m']:
+        s['mode'] = 'agy_idle'
     elif s['mode'] == 'agy':
         if keys == ['Down']: s['cursor'] += 1
         elif keys == ['Up']: s['cursor'] -= 1
@@ -286,7 +298,28 @@ with tempfile.TemporaryDirectory(prefix='tmux-terminal-api-') as directory:
         state = json.loads(state_file.read_text())
         assert state['keys'] == [['0'], ['-l', 'hello agy'], ['Enter'], ['Enter'], ['Enter']], state['keys']
         assert state['text'] == [{'mode': 'agy_idle', 'text': 'hello agy'}]
-        print('HTTP checks passed: versioned caching, history limits, queued questions, AGY selection, AGY feedback auto-skip, safe text submission, and stale-answer rejection.')
+        # AGY queued message `(alt+m to send immediately)` exposes agy_queued_send
+        # only on AGY panes, and POST /api/send-key with M-m injects it cleanly.
+        state = dict(mode='agy_queued', question=1, cursor=0, keys=[], text=[], foreground='agy', pane_id='%15')
+        state_file.write_text(json.dumps(state))
+        capture = request('/api/capture', {'target': '0:1'})[2]
+        assert capture['agent'] == 'agy', capture
+        assert capture['agy_queued_send'] == {
+            'key': 'M-m',
+            'shortcut': 'alt+m',
+            'preview': 'oh, you already did.',
+        }, capture
+        sent_key = request('/api/send-key', {'session': '0:1', 'key': 'M-m'})[2]
+        assert sent_key['success'], sent_key
+        assert json.loads(state_file.read_text())['keys'] == [['M-m']]
+        after = request('/api/capture', {'target': '0:1'})[2]
+        assert 'agy_queued_send' not in after, after
+        # Non-AGY foreground process showing the same text never exposes agy_queued_send.
+        state = dict(mode='agy_queued', question=1, cursor=0, keys=[], text=[], foreground='bash', pane_id='%16')
+        state_file.write_text(json.dumps(state))
+        non_agy = request('/api/capture', {'target': '0:1'})[2]
+        assert 'agy_queued_send' not in non_agy, non_agy
+        print('HTTP checks passed: versioned caching, history limits, queued questions, AGY selection, AGY feedback auto-skip, AGY queued alt+m send, safe text submission, and stale-answer rejection.')
     except Exception:
         log.flush(); log.seek(0); print(log.read()[-3000:])
         raise

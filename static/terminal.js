@@ -555,7 +555,7 @@ function classifyAgyRow(meta, phase) {
     if (atCol0 && /^─+\s*Conversation compacted\s*─+$/.test(trimmed)) {
         return { phase: 'trace', rowClass: 'agy-trace' };
     }
-    if (/^\s*(\? for shortcuts|esc to cancel)\s{2,}\S/.test(plain)) {
+    if (/^\s*(\? for shortcuts|esc to cancel|Press \S+ to edit queued messages)\s{2,}\S/.test(plain)) {
         return { phase: 'idle', rowClass: '' };
     }
     const isPromptFg = meta.firstFgIndex === 4 || meta.firstFg === AGY_PROMPT_FG;

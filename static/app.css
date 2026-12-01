@@ -659,6 +659,49 @@ body {
 }
 .picker-bar.show { display: flex; }
 
+.queued-send-bar {
+    background: #eaf3fd;
+    color: #003a72;
+    padding: 6px 8px;
+    gap: 8px;
+    justify-content: space-between;
+    font-weight: 600;
+    transition: background-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;
+}
+.queued-send-bar:hover:not(:disabled),
+.queued-send-bar:active:not(:disabled) {
+    background: #cfe4fb;
+}
+.queued-send-bar:disabled {
+    opacity: 0.65;
+    cursor: default;
+}
+.queued-send-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.queued-send-key {
+    flex-shrink: 0;
+    font-family: inherit;
+    font-size: 0.62rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    padding: 1px 5px;
+    border: 1px solid #0066cc;
+    background: var(--void);
+    color: #003a72;
+    white-space: nowrap;
+}
+@media (pointer: coarse) {
+    .queued-send-bar {
+        min-height: 36px;
+        padding: 7px 10px;
+    }
+}
+
 /* Other windows waiting on a question. Without this you switch away and
    forget, which is what makes switching away actually safe. */
 .waiting-pill {
@@ -2196,6 +2239,20 @@ body {
 
 :root[data-theme="dark"] .picker-bar {
     border-left-color: #5c8dff;
+}
+
+:root[data-theme="dark"] .queued-send-bar {
+    background: #17273f;
+    color: #b8d8ff;
+}
+:root[data-theme="dark"] .queued-send-bar:hover:not(:disabled),
+:root[data-theme="dark"] .queued-send-bar:active:not(:disabled) {
+    background: #1d3557;
+}
+:root[data-theme="dark"] .queued-send-key {
+    border-color: #5c8dff;
+    background: #111318;
+    color: #b8d8ff;
 }
 
 :root[data-theme="dark"] .waiting-pill:not(.busy-pill) {

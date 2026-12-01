@@ -85,6 +85,17 @@ impl AgentKind {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct AgyQueuedSend {
+    /// tmux key sequence to send via `/api/send-key` (e.g. `"M-m"`).
+    key: String,
+    /// Shortcut label shown in AGY's queued-message hint (e.g. `"alt+m"`).
+    shortcut: String,
+    /// Short preview of the queued message, stripped of the hint suffix.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview: Option<String>,
+}
+
 #[derive(Serialize)]
 struct CaptureResponse {
     /// Plain text remains the source for prompt parsing, status detection, and
@@ -93,6 +104,10 @@ struct CaptureResponse {
     has_more: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     question_queue: Option<picker::QuestionQueue>,
+    /// Live AGY queued message displaying `(alt+m to send immediately)` right
+    /// above the composer. Optional and additive for older clients.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agy_queued_send: Option<AgyQueuedSend>,
     /// The same pane with tmux's SGR attributes preserved. The web client uses
     /// this to reproduce terminal foregrounds and backgrounds (notably Codex's
     /// tinted composer) while mobile clients can safely ignore the new field.
@@ -198,16 +213,28 @@ fn detect_agent(pane: &str) -> Option<AgentKind> {
 ///
 ///     ? for shortcuts                      Gemini 3.8 Flash · high · 1 task(s) · /tasks
 ///
-/// and swaps the left-hand hint for `esc to cancel` while the agent is busy.
+/// and swaps the left-hand hint for `esc to cancel` while the agent is busy or
+/// `Press up to edit queued messages` while follow-ups are queued.
 /// Claude Code prints the same `? for shortcuts` hint, so the `model · effort`
 /// tail is what identifies AGY. Returns the hint when the line is AGY's.
 fn agy_footer(line: &str) -> Option<&str> {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| {
-        regex::Regex::new(r"^\s*(\? for shortcuts|esc to cancel)\s{2,}\S")
-            .expect("static regex")
+        regex::Regex::new(
+            r"^\s*(\? for shortcuts|esc to cancel|Press \S+ to edit queued messages)\s{2,}\S",
+        )
+        .expect("static regex")
     });
     re.captures(line).map(|caps| caps.get(1).map_or("", |m| m.as_str()))
+}
+
+fn is_agy_queued_footer(text: &str) -> bool {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"^\s*Press\s+\S+\s+to\s+edit\s+queued\s+messages(?:\s|$)")
+            .expect("static regex")
+    });
+    re.is_match(text)
 }
 
 /// AGY's spinner line while a turn runs: a braille glyph, then what it is doing.
@@ -292,6 +319,202 @@ fn is_agy_feedback_prompt(pane: &str) -> bool {
         }
     }
     false
+}
+
+fn strip_agy_trailing_bg_tasks(lines: &[&str]) -> usize {
+    let mut idx = lines.len();
+    if idx > 0 && is_agy_rule(lines[idx - 1]) {
+        idx -= 1;
+    }
+    let before_tasks = idx;
+    while idx > 0 && is_agy_background_task(lines[idx - 1]) {
+        idx -= 1;
+    }
+    if idx == before_tasks {
+        return lines.len();
+    }
+    idx
+}
+
+fn is_agy_queued_boundary(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    is_agy_rule(line)
+        || trimmed.starts_with('└')
+        || trimmed.starts_with('●')
+        || trimmed.starts_with('○')
+        || trimmed.starts_with('>')
+        || trimmed.starts_with("▸ Thought for")
+        || trimmed.starts_with("▾ Thought for")
+        || trimmed
+            .chars()
+            .next()
+            .is_some_and(|c| ('\u{2800}'..='\u{28FF}').contains(&c))
+}
+
+fn truncate_preview(text: &str, max_chars: usize) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        return Some(trimmed.to_string());
+    }
+    let prefix: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+    Some(format!("{}…", prefix.trim_end()))
+}
+
+fn match_agy_send_immediately_item(item_lines: &[&str]) -> Option<(String, Option<String>)> {
+    static HINT_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let hint_re = HINT_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)\(\s*(alt\s*\+\s*m|opt(?:ion)?\s*\+\s*m|⌥\s*\+?\s*m)\s+to\s+send\s+immediately\s*\)\s*$",
+        )
+        .expect("static regex")
+    });
+
+    let space_joined = item_lines
+        .iter()
+        .flat_map(|line| line.split_whitespace())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if let Some(caps) = hint_re.captures(&space_joined) {
+        let full = caps.get(0)?;
+        let raw_shortcut = caps.get(1)?.as_str();
+        let shortcut: String = raw_shortcut
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_lowercase();
+        let preview_raw = space_joined[..full.start()]
+            .trim()
+            .trim_start_matches('▸')
+            .trim();
+        return Some((shortcut, truncate_preview(preview_raw, 72)));
+    }
+
+    // Narrow tmux panes captured without `-J` can hard-wrap mid-word inside
+    // `(alt+m to send immediately)` at column 0. Re-join only the trailing
+    // parenthetical without inserting spaces across col-0 wraps.
+    if item_lines.len() >= 2 && item_lines.last().is_some_and(|l| l.trim_end().ends_with(')')) {
+        let mut raw = String::new();
+        for (idx, line) in item_lines.iter().enumerate() {
+            let trimmed_end = line.trim_end();
+            if idx > 0 {
+                if line.starts_with(' ') || line.starts_with('\t') {
+                    raw.push(' ');
+                    raw.push_str(trimmed_end.trim_start());
+                } else {
+                    raw.push_str(trimmed_end);
+                }
+            } else {
+                raw.push_str(trimmed_end.trim_start());
+            }
+        }
+        if let Some(paren_idx) = raw.rfind('(') {
+            let tail = &raw[paren_idx..];
+            if let Some(caps) = hint_re.captures(tail) {
+                let raw_shortcut = caps.get(1)?.as_str();
+                let shortcut: String = raw_shortcut
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect::<String>()
+                    .to_lowercase();
+                let preview_from_spaced = space_joined
+                    .rfind('(')
+                    .map(|idx| &space_joined[..idx])
+                    .unwrap_or(&raw[..paren_idx])
+                    .trim()
+                    .trim_start_matches('▸')
+                    .trim();
+                return Some((shortcut, truncate_preview(preview_from_spaced, 72)));
+            }
+        }
+    }
+    None
+}
+
+/// Detect AGY's live queued-message strip immediately above the composer box:
+///
+///     ▸ oh, you already did. (alt+m to send immediately)
+///     ────────────────────────────────────────────────────
+///     >
+///     ────────────────────────────────────────────────────
+///       Press up to edit queued messages   auto · Gemini 4 Neon · xhigh
+///
+/// Strictly anchored to the live composer and footer at the bottom of the pane
+/// so quoting `(alt+m to send immediately)` in a transcript or typing it in the
+/// composer never surfaces a spurious send-immediately button.
+fn parse_agy_queued_send(pane: &str) -> Option<AgyQueuedSend> {
+    let non_empty: Vec<&str> = pane.lines().filter(|line| !line.trim().is_empty()).collect();
+    if non_empty.len() < 5 {
+        return None;
+    }
+
+    let last = *non_empty.last()?;
+    let footer_start = if is_agy_queued_footer(last) || agy_footer(last) == Some("esc to cancel") {
+        non_empty.len() - 1
+    } else {
+        let prev = non_empty[non_empty.len() - 2];
+        if !is_agy_rule(prev) && !is_agy_rule(last) {
+            let joined = format!("{} {}", prev.trim(), last.trim());
+            if is_agy_queued_footer(&joined) {
+                non_empty.len() - 2
+            } else {
+                return None;
+            }
+        } else {
+            return None;
+        }
+    };
+
+    let before_bg = strip_agy_trailing_bg_tasks(&non_empty[..footer_start]);
+    if before_bg < 4 || !is_agy_rule(non_empty[before_bg - 1]) {
+        return None;
+    }
+    let bottom_rule = before_bg - 1;
+    let composer_min = bottom_rule.saturating_sub(17);
+    let top_rule = (composer_min..bottom_rule)
+        .rev()
+        .find(|&i| is_agy_rule(non_empty[i]))?;
+    let composer = &non_empty[top_rule + 1..bottom_rule];
+    if composer.is_empty() || !composer.iter().any(|line| line.trim_start().starts_with('>')) {
+        return None;
+    }
+
+    let scan_start = top_rule.saturating_sub(12);
+    let mut block_start = top_rule;
+    for i in (scan_start..top_rule).rev() {
+        if is_agy_queued_boundary(non_empty[i]) {
+            break;
+        }
+        block_start = i;
+    }
+    let block = &non_empty[block_start..top_rule];
+    let first_item = block
+        .iter()
+        .position(|line| line.trim_start().starts_with("▸ "))?;
+    let queued_lines = &block[first_item..];
+
+    let mut items: Vec<Vec<&str>> = Vec::new();
+    for &line in queued_lines {
+        if line.trim_start().starts_with("▸ ") {
+            items.push(vec![line]);
+        } else if let Some(current) = items.last_mut() {
+            current.push(line);
+        }
+    }
+
+    for item in items.iter().rev() {
+        if let Some((shortcut, preview)) = match_agy_send_immediately_item(item) {
+            return Some(AgyQueuedSend {
+                key: "M-m".to_string(),
+                shortcut,
+                preview,
+            });
+        }
+    }
+    None
 }
 
 /// Lines only EUNICE's TUI draws: its banner, the rule above its composer, the
@@ -644,6 +867,7 @@ async fn capture_pane(Json(payload): Json<CaptureRequest>) -> impl IntoResponse 
             content: String::new(),
             has_more: false,
             question_queue: None,
+            agy_queued_send: None,
             styled_content: None,
             window_closed: true,
             agent: None,
@@ -660,10 +884,16 @@ async fn capture_pane(Json(payload): Json<CaptureRequest>) -> impl IntoResponse 
     // a card that shows one option and sends another.
     let picker = picker::parse(&snap.content);
     let question_queue = picker::question_queue(&snap.content);
+    let agy_queued_send = if snap.agent == Some(AgentKind::Agy) {
+        parse_agy_queued_send(&snap.content)
+    } else {
+        None
+    };
     (StatusCode::OK, Json(CaptureResponse {
         content: snap.content,
         has_more: snap.has_more,
         question_queue,
+        agy_queued_send,
         styled_content: Some(snap.styled_content),
         window_closed: false,
         agent: snap.agent,
@@ -3805,9 +4035,10 @@ async fn main() {
 mod tests {
     use super::{
         collect_project_dirs, detect_agent, detect_running_agent, ensure_instruction_links,
-        is_agy_feedback_prompt, launch_command, parse_eunice_models, parse_working,
-        requested_agent, requested_model, requested_session, strip_ansi, trust_prompt_answer,
-        validate_kill_target, validate_model, validate_window_name, Agent, AgentKind,
+        is_agy_feedback_prompt, launch_command, parse_agy_queued_send, parse_eunice_models,
+        parse_working, requested_agent, requested_model, requested_session, strip_ansi,
+        trust_prompt_answer, validate_kill_target, validate_model, validate_window_name, Agent,
+        AgentKind, AgyQueuedSend,
     };
 
     #[test]
@@ -4257,6 +4488,172 @@ esc to cancel                                      auto · Gemini 4 Neon · medi
 ? for shortcuts                      Gemini 4 Neon · high · 1 task(s) · /tasks
 ";
         assert!(!is_agy_feedback_prompt(idle_with_bg));
+    }
+
+    // --- AGY queued message (alt+m to send immediately) ---
+
+    const AGY_QUEUED_LIVE: &str = "\
+> add these as replies to my comments, but from Merton, via Mark
+○ Thought for 8.1s (Initial inspection suggests Mark requested replies via...)
+● Ran (ls -la /home/xeb/p/flowdle/site/inside/articles...) (ctrl+o to expand)
+⠇ Service logs show comment fetch requests predating the latest pushes, i... 4s
+└ Tip: In /diff, press c to add inline comments and send them as feedback.
+▸ oh, you already did. (alt+m to send immediately)
+───────────────────────────────────────────────────────────────────────────────
+>
+───────────────────────────────────────────────────────────────────────────────
+  Press up to edit queued messages               auto · Gemini 4 Neon · xhigh
+";
+
+    #[test]
+    fn detects_live_agy_queued_send_immediately() {
+        assert_eq!(detect_agent(AGY_QUEUED_LIVE), Some(AgentKind::Agy));
+        assert_eq!(
+            parse_agy_queued_send(AGY_QUEUED_LIVE),
+            Some(AgyQueuedSend {
+                key: "M-m".to_string(),
+                shortcut: "alt+m".to_string(),
+                preview: Some("oh, you already did.".to_string()),
+            })
+        );
+        // Tall tmux panes pad below the footer with blank rows.
+        let padded = format!("{}{}", AGY_QUEUED_LIVE, "\n".repeat(40));
+        assert_eq!(
+            parse_agy_queued_send(&padded),
+            Some(AgyQueuedSend {
+                key: "M-m".to_string(),
+                shortcut: "alt+m".to_string(),
+                preview: Some("oh, you already did.".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn detects_wrapped_multimsg_bg_and_vim_agy_queued_send() {
+        // Word-wrapped across lines + background task strip + Vim Normal `Press k`.
+        let wrapped = "\
+└ Tip: In /diff, press c to add inline comments.
+▸ please also update the mobile app and ship an OTA
+  update (alt+m to send
+  immediately)
+────
+> draft in progress
+────
+  ● [08:57:07] cargo build --release running
+────
+  Press k to edit queued messages                auto · Gemini 4 Neon · xhigh
+";
+        assert_eq!(
+            parse_agy_queued_send(wrapped),
+            Some(AgyQueuedSend {
+                key: "M-m".to_string(),
+                shortcut: "alt+m".to_string(),
+                preview: Some("please also update the mobile app and ship an OTA update".to_string()),
+            })
+        );
+
+        // Hard-wrapped mid-word at column 0 in a narrow tmux pane without `-J`,
+        // plus a 2-line wrapped footer with no right-hand model tail.
+        let narrow = "\
+⠇ Working...
+▸ fix bug (urgent) (alt+m to send im
+mediately)
+────────
+>
+────────
+  Press up to edit queued
+  messages
+";
+        assert_eq!(
+            parse_agy_queued_send(narrow),
+            Some(AgyQueuedSend {
+                key: "M-m".to_string(),
+                shortcut: "alt+m".to_string(),
+                preview: Some("fix bug (urgent)".to_string()),
+            })
+        );
+
+        // Multiple queued items where the hint sits on the first item, and macOS opt+m.
+        let multi = "\
+▸ first queued item (opt+m to send immediately)
+▸ second queued item
+────
+>
+────
+  Press up to edit queued messages   auto · Gemini 4 Neon · xhigh
+";
+        assert_eq!(
+            parse_agy_queued_send(multi),
+            Some(AgyQueuedSend {
+                key: "M-m".to_string(),
+                shortcut: "opt+m".to_string(),
+                preview: Some("first queued item".to_string()),
+            })
+        );
+
+        // Busy `esc to cancel` footer variant with ⌥+m hint.
+        let busy_footer = "\
+▸ ship it (⌥+m to send immediately)
+────
+>
+────
+esc to cancel                                    auto · Gemini 4 Neon · xhigh
+";
+        assert_eq!(
+            parse_agy_queued_send(busy_footer),
+            Some(AgyQueuedSend {
+                key: "M-m".to_string(),
+                shortcut: "⌥+m".to_string(),
+                preview: Some("ship it".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn ignores_quoted_or_non_live_agy_queued_send() {
+        // Quoted in an idle transcript (`? for shortcuts` footer).
+        let quoted_idle = "\
+> can you add a button for this line:
+  ▸ oh, you already did. (alt+m to send immediately)
+────
+>
+────
+? for shortcuts                                  auto · Gemini 4 Neon · xhigh
+";
+        assert_eq!(parse_agy_queued_send(quoted_idle), None);
+
+        // Typed directly inside the composer box.
+        let in_composer = "\
+────
+> ▸ oh, you already did. (alt+m to send immediately)
+────
+  Press up to edit queued messages               auto · Gemini 4 Neon · xhigh
+";
+        assert_eq!(parse_agy_queued_send(in_composer), None);
+
+        // Old queued-looking text sitting above a spinner/tip, not live above composer.
+        let historical = "\
+▸ old message (alt+m to send immediately)
+└ Tip: In /diff, press c to add inline comments.
+────
+>
+────
+esc to cancel                                    auto · Gemini 4 Neon · xhigh
+";
+        assert_eq!(parse_agy_queued_send(historical), None);
+
+        // Unsupported shortcut cannot safely map to M-m.
+        let other_key = "\
+▸ oh, you already did. (ctrl+x to send immediately)
+────
+>
+────
+  Press up to edit queued messages               auto · Gemini 4 Neon · xhigh
+";
+        assert_eq!(parse_agy_queued_send(other_key), None);
+
+        // Non-AGY panes never match.
+        assert_eq!(parse_agy_queued_send("$ echo '(alt+m to send immediately)'\n$ "), None);
     }
 
     #[test]

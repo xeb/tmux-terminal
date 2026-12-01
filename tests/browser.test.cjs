@@ -32,6 +32,8 @@ for (const engine of ['chromium', 'webkit']) {
         let windowAttempts = 0;
         const histories = [];
         let questionsPending = false, questionsOpen = false, questionNumber = 1;
+        let agyQueuedSend = null;
+        let sentKeys = [];
         let sentCommand = null;
         let killedTarget = null;
         let freeText = false, nativeDraft = '', textOutcome = 'pending';
@@ -62,6 +64,10 @@ for (const engine of ['chromium', 'webkit']) {
                     if (questionsOpen) body.picker = question();
                     else body.question_queue = { count: 2, fingerprint: 'queue' };
                 }
+                if (agyQueuedSend && target === '0:2') {
+                    body.agent = 'agy';
+                    body.agy_queued_send = agyQueuedSend;
+                }
             } else if (endpoint === '/api/picker/open') {
                 questionsOpen = true;
                 body = { success: true, picker: question() };
@@ -84,6 +90,11 @@ for (const engine of ['chromium', 'webkit']) {
             } else if (endpoint === '/api/send') {
                 sentCommand = route.request().postDataJSON().command;
                 questionsOpen = false;
+                body = { success: true };
+            } else if (endpoint === '/api/send-key') {
+                const payload = route.request().postDataJSON();
+                sentKeys.push(payload);
+                if (payload.key === 'M-m') agyQueuedSend = null;
                 body = { success: true };
             } else if (endpoint === '/api/kill-window') {
                 killedTarget = route.request().postDataJSON().target;
@@ -239,6 +250,21 @@ for (const engine of ['chromium', 'webkit']) {
         questionsPending = false;
         await page.evaluate(() => captureOutput());
         await page.waitForFunction(() => pickerData === null);
+
+        // AGY queued message bar appears on matching AGY captures, resets on
+        // window switch, and sends M-m via /api/send-key when tapped.
+        agyQueuedSend = { key: 'M-m', shortcut: 'alt+m', preview: 'oh, you already did.' };
+        await page.evaluate(() => captureOutput());
+        await page.locator('#queuedSendBtn').waitFor({ state: 'visible' });
+        assert.match(await page.locator('#queuedSendLabel').textContent(), /oh, you already did\./);
+        assert.equal(await page.locator('#queuedSendKey').textContent(), 'ALT+M');
+        await page.selectOption('#sessionSelect', '0:1');
+        await page.locator('#queuedSendBtn').waitFor({ state: 'hidden' });
+        await page.selectOption('#sessionSelect', '0:2');
+        await page.locator('#queuedSendBtn').waitFor({ state: 'visible' });
+        await page.locator('#queuedSendBtn').click();
+        await page.locator('#queuedSendBtn').waitFor({ state: 'hidden' });
+        assert.deepEqual(sentKeys.at(-1), { key: 'M-m', session: '0:2' });
 
         const render = await page.evaluate(async () => {
             pausePolling();

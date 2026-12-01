@@ -249,7 +249,7 @@ const CODEX_WORKING_LINE = /^\s*(?:•\s*)?Working\s+\(([^)]*\b\d+s\b[^)]*)\)(?:
    even if a spinner line lingers above. Claude Code prints the same
    shortcuts hint, so the "model · effort" tail is what makes it AGY.
    Background tasks in the footer are not the agent working. */
-const AGY_FOOTER = /^\s*(\? for shortcuts|esc to cancel)\s{2,}\S/;
+const AGY_FOOTER = /^\s*(\? for shortcuts|esc to cancel|Press \S+ to edit queued messages)\s{2,}\S/;
 const AGY_SPINNER = /^\s*[\u2800-\u28FF]\s+(\S.*?)\.\.\.\s*$/;
 
 /* EUNICE prints "✻ Thinking…" once when a turn starts and never redraws
@@ -511,11 +511,14 @@ const capturePoller = new AdaptivePoller(async (signal, current) => {
     if (data.window_closed) {
         updateWorking('');
         updateAgentIndicator(null);
+        updateQuestionQueue(null);
+        updateAgyQueuedSend(null);
         loadWindows();
         return false;
     }
     updateAgentIndicator(data.agent || null, data.content || '');
     updateQuestionQueue(data.question_queue || null);
+    updateAgyQueuedSend(data.agy_queued_send || null);
     updatePicker(target, data.picker || null);
     const working = updateWorking(data.content);
     const displayContent = data.styled_content ?? data.content ?? '';
@@ -529,7 +532,7 @@ const capturePoller = new AdaptivePoller(async (signal, current) => {
         outputContent.dataset.host = windowInfo(target).host;
         isFirstCapture = false;
     }
-    return changed || !!working || !!data.picker;
+    return changed || !!working || !!data.picker || !!data.agy_queued_send;
 });
 
 function captureOutput() {
@@ -565,8 +568,13 @@ outputContent.addEventListener('scroll', () => {
 const pickerCard = document.getElementById('pickerCard');
 const pickerBar = document.getElementById('pickerBar');
 const questionsBtn = document.getElementById('questionsBtn');
+const queuedSendBtn = document.getElementById('queuedSendBtn');
+const queuedSendLabel = document.getElementById('queuedSendLabel');
+const queuedSendKey = document.getElementById('queuedSendKey');
 let questionQueue = null;
 let openingQuestions = false;
+let agyQueuedSend = null;
+let sendingQueuedTarget = null;
 const answerModeTargets = new Set();
 const waitingPill = document.getElementById('waitingPill');
 const busyPill = document.getElementById('busyPill');
@@ -621,6 +629,74 @@ async function openQuestions() {
     }
 }
 questionsBtn.addEventListener('click', openQuestions);
+
+function updateAgyQueuedSend(queued) {
+    agyQueuedSend = queued;
+    if (sendingQueuedTarget && sendingQueuedTarget === sessionSelect.value) {
+        return;
+    }
+    queuedSendBtn.hidden = !queued;
+    queuedSendBtn.classList.toggle('show', !!queued);
+    queuedSendBtn.disabled = false;
+    delete queuedSendBtn.dataset.sending;
+    if (!queued) {
+        queuedSendBtn.removeAttribute('title');
+        queuedSendBtn.removeAttribute('aria-label');
+        return;
+    }
+    const shortcut = (queued.shortcut || 'alt+m').toUpperCase();
+    const label = queued.preview
+        ? `▸ Send immediately: ${queued.preview}`
+        : '▸ Send queued message immediately';
+    setText(queuedSendLabel, label);
+    setText(queuedSendKey, shortcut);
+    const desc = queued.preview
+        ? `Send "${queued.preview}" immediately (${shortcut})`
+        : `Send queued message immediately (${shortcut})`;
+    queuedSendBtn.title = desc;
+    queuedSendBtn.setAttribute('aria-label', desc);
+}
+
+async function sendQueuedImmediately() {
+    if (!agyQueuedSend || sendingQueuedTarget) return;
+    const target = sessionSelect.value;
+    if (!target) return;
+    const key = agyQueuedSend.key || 'M-m';
+    const shortcut = (agyQueuedSend.shortcut || 'alt+m').toUpperCase();
+    sendingQueuedTarget = target;
+    queuedSendBtn.disabled = true;
+    queuedSendBtn.dataset.sending = 'true';
+    setText(queuedSendLabel, 'Sending immediately…');
+    try {
+        const response = await targetFetch('/api/send-key', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ key, session: target }),
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+            throw new Error(data.error || `Could not send ${shortcut}`);
+        }
+        showStatus(`SENT ${shortcut}`, 'success');
+        if (sessionSelect.value === target) {
+            agyQueuedSend = null;
+            queuedSendBtn.hidden = true;
+            queuedSendBtn.classList.remove('show');
+        }
+    } catch (error) {
+        showStatus(error.message || `Could not send ${shortcut}`, 'error');
+    } finally {
+        sendingQueuedTarget = null;
+        queuedSendBtn.disabled = false;
+        delete queuedSendBtn.dataset.sending;
+        if (sessionSelect.value === target && agyQueuedSend) {
+            updateAgyQueuedSend(agyQueuedSend);
+        }
+        setTimeout(captureOutput, 150);
+        captureOutput();
+    }
+}
+queuedSendBtn.addEventListener('click', sendQueuedImmediately);
 
 async function closeQuestions() {
     const target = sessionSelect.value;
@@ -1368,6 +1444,7 @@ function startCapture() {
         historyLoading = false;
         updateHistoryButton();
         updateQuestionQueue(null);
+        updateAgyQueuedSend(null);
         clearPicker();
         updateWorking('');
         updateAgentIndicator(null);
