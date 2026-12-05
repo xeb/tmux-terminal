@@ -102,6 +102,18 @@ eas update --channel production --environment production --message "<summary>"
 - Uses `-l` flag with `send-keys` for literal input (prevents escape sequence interpretation)
 - Older clients capture 1000 scrollback lines. The website starts at 200 and
   requests more on scroll, up to 1000, using `history_lines` on `/api/capture`.
+- AGY artifact review (`src/agy_artifacts.rs`, `static/artifact-review.js`):
+  when an AGY pane displays `<N> artifact(s) · /artifact to review` above its
+  composer, `POST /api/capture` emits `agy_artifacts` and the web/iOS clients
+  show a docked amber bottom bar (also reachable anytime on AGY windows via
+  `AGY ▾` → **Artifacts**). `POST /api/agy/artifacts` resolves the pane's active
+  conversation via its child process FD lock
+  (`~/.gemini/antigravity-cli/presence/<uuid>.lock`, with remote SSH support in
+  `scripts/host-files.py`) and reads `~/.gemini/antigravity-cli/brain/<uuid>/`
+  directly. `POST /api/agy/artifact-review` submits verdicts (`[Approved]` /
+  `[Rejected]`) and line comments (`[<name>]\nL<n>: ...`) atomically using `C-j`
+  newlines + one `Enter` under the pane lock, refusing if AGY's native
+  `/artifact` TUI or a terminal draft is already open.
 - Codex asynchronous questions have an explicit Answer questions entry button.
   `/api/picker/open` reads the live queue hint; `/api/picker/close` returns to the
   main prompt with back navigation, never Escape. `/api/send` also exits this

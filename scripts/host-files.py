@@ -151,6 +151,154 @@ def run(op, data):
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
+    if op == 'agy_artifacts':
+        uuid_re = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+        lock_re = re.compile(r'presence/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.lock$')
+
+        def resolve_conv_from_pid(root_pid):
+            if not root_pid:
+                return None
+            pids = [int(root_pid)]
+            seen = {int(root_pid)}
+            i = 0
+            while i < len(pids) and len(pids) < 64:
+                pid = pids[i]
+                i += 1
+                task_dir = Path(f'/proc/{pid}/task')
+                found_proc = False
+                if task_dir.is_dir():
+                    found_proc = True
+                    try:
+                        for t in task_dir.iterdir():
+                            try:
+                                for tok in (t / 'children').read_text().split():
+                                    c = int(tok)
+                                    if c not in seen and len(pids) < 64:
+                                        seen.add(c)
+                                        pids.append(c)
+                            except OSError:
+                                pass
+                    except OSError:
+                        pass
+                if not found_proc:
+                    try:
+                        out = subprocess.run(['pgrep', '-P', str(pid)], capture_output=True, text=True, timeout=2)
+                        for tok in out.stdout.split():
+                            c = int(tok)
+                            if c not in seen and len(pids) < 64:
+                                seen.add(c)
+                                pids.append(c)
+                    except Exception:
+                        pass
+            for pid in pids:
+                fd_dir = Path(f'/proc/{pid}/fd')
+                if fd_dir.is_dir():
+                    try:
+                        for fd in fd_dir.iterdir():
+                            try:
+                                m = lock_re.search(os.readlink(fd))
+                                if m:
+                                    return m.group(1)
+                            except OSError:
+                                pass
+                    except OSError:
+                        pass
+                else:
+                    try:
+                        out = subprocess.run(['lsof', '-Fn', '-p', str(pid)], capture_output=True, text=True, timeout=2)
+                        for line in out.stdout.splitlines():
+                            if line.startswith('n'):
+                                m = lock_re.search(line[1:])
+                                if m:
+                                    return m.group(1)
+                    except Exception:
+                        pass
+            return None
+
+        conv_id = resolve_conv_from_pid(data.get('pane_pid'))
+        if not conv_id:
+            fallback = data.get('conversation_id')
+            if isinstance(fallback, str) and uuid_re.fullmatch(fallback):
+                conv_id = fallback
+        if not conv_id:
+            return {'conversation_id': None, 'artifacts': []}
+
+        brain_root = Path(os.environ.get('AGY_BRAIN_ROOT') or (Path.home() / '.gemini/antigravity-cli/brain'))
+        conv_dir = brain_root / conv_id
+        if not conv_dir.is_dir():
+            return {'conversation_id': conv_id, 'artifacts': []}
+        canonical_dir = conv_dir.resolve(strict=True)
+        include_content = bool(data.get('include_content', True)) and not bool(data.get('only_summary', False))
+        img_exts = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'tif', 'tiff'}
+        txt_exts = {'txt', 'json', 'yaml', 'yml', 'toml', 'csv', 'log', 'html', 'xml', 'rs', 'py', 'ts', 'tsx', 'js', 'jsx', 'css', 'sh', 'sql'}
+        home_str = str(Path.home())
+        artifacts = []
+        from datetime import datetime, timezone
+        for entry in canonical_dir.iterdir():
+            name = entry.name
+            if name.startswith('.') or name == 'scratch' or name.endswith('.metadata.json') or '/' in name or '\\' in name:
+                continue
+            try:
+                canon = entry.resolve(strict=True)
+                canon.relative_to(canonical_dir)
+                if not canon.is_file():
+                    continue
+                st = canon.stat()
+            except Exception:
+                continue
+            ext = canon.suffix.lower().lstrip('.')
+            sidecar_path = canonical_dir / f'{name}.metadata.json'
+            sidecar = None
+            if sidecar_path.is_file():
+                try:
+                    sidecar = json.loads(sidecar_path.read_text(encoding='utf-8'))
+                except Exception:
+                    sidecar = None
+            if ext == 'md':
+                kind = 'markdown'
+            elif ext in img_exts:
+                kind = 'image'
+            elif sidecar is not None or ext in txt_exts:
+                kind = 'text'
+            else:
+                continue
+            mtime_iso = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+            summary = sidecar.get('summary') if isinstance(sidecar, dict) else None
+            updated_at = (sidecar.get('updatedAt') if isinstance(sidecar, dict) else None) or mtime_iso
+            request_feedback = bool(sidecar.get('requestFeedback')) if isinstance(sidecar, dict) else False
+            user_facing = bool(sidecar.get('userFacing')) if isinstance(sidecar, dict) else (kind in ('markdown', 'image'))
+            content = None
+            truncated = False
+            if include_content and kind != 'image':
+                if st.st_size <= 512 * 1024:
+                    try:
+                        content = canon.read_text(encoding='utf-8')
+                    except Exception:
+                        content = None
+                elif st.st_size <= 2 * 1024 * 1024:
+                    try:
+                        raw = canon.read_bytes()[:512 * 1024]
+                        content = raw.decode('utf-8', errors='ignore')
+                        truncated = True
+                    except Exception:
+                        truncated = True
+                else:
+                    truncated = True
+            canon_str = str(canon)
+            disp_path = '~' + canon_str[len(home_str):] if canon_str.startswith(home_str + '/') else canon_str
+            artifacts.append({
+                'name': name,
+                'kind': kind,
+                'path': disp_path,
+                'size_bytes': st.st_size,
+                'summary': summary,
+                'updated_at': updated_at,
+                'request_feedback': request_feedback,
+                'user_facing': user_facing,
+                'content': content,
+                'truncated': truncated,
+            })
+        return {'conversation_id': conv_id, 'artifacts': artifacts}
     raise ValueError('Unknown filesystem operation')
 
 

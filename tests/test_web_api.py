@@ -48,6 +48,18 @@ def pane():
             "────────────────────────────────────────────────────────────\n"
             "  Press up to edit queued messages               auto · Gemini 4 Neon · xhigh\n"
         )
+    if s['mode'] == 'agy_artifact':
+        conv = s.get('conv_id', '11111111-2222-3333-4444-555555555555')
+        prompt_line = '> ' + s['composer_draft'] if s.get('composer_draft') else '>'
+        footer = 'esc to cancel                                    auto · Gemini 4 Neon · xhigh' if s.get('busy') else '? for shortcuts                                  auto · Gemini 4 Neon · xhigh'
+        return (
+            f"  Design written to ~/.gemini/antigravity-cli/brain/{conv}/plan.md\n"
+            "                                           2 artifacts · /artifact to review\n"
+            "────────────────────────────────────────────────────────────\n"
+            f"{prompt_line}\n"
+            "────────────────────────────────────────────────────────────\n"
+            f"{footer}\n"
+        )
     if s['mode'] == 'agy':
         p = (root / ('agy-final.txt' if s['question'] == 2 else 'agy.txt')).read_text()
         p = p.replace('> 1.', '  1.')
@@ -62,8 +74,10 @@ def pane():
     return p
 if a[0] == 'display-message':
     if a[-1] == '#{pane_id}': print(s.get('pane_id', '%1'))
+    elif '#{alternate_on}' in a[-1]:
+        print(f"{s.get('pane_id', '%1')}\t{s.get('pane_pid', 0)}\t{s.get('foreground', 'codex')}\t{1 if s.get('alternate_on') else 0}")
     elif ';' in a:
-        print('1200\t' + s.get('foreground', 'codex'))
+        print('1200\t' + s.get('foreground', 'codex') + '\t' + s.get('pane_id', '%1') + '\t' + str(s.get('pane_pid', 0)))
         print(pane(), end='')
     else: print('0')
 elif a[0] == 'list-windows': print('0:1\tTest' if '#{window_name}' in a[-1] else '0:1')
@@ -82,6 +96,8 @@ elif a[0] == 'send-keys':
         if not s.get('ignore_skip'):
             s['mode'] = 'agy_idle'
     elif s['mode'] == 'agy_queued' and keys == ['M-m']:
+        s['mode'] = 'agy_idle'
+    elif s['mode'] == 'agy_artifact' and keys == ['Enter']:
         s['mode'] = 'agy_idle'
     elif s['mode'] == 'agy':
         if keys == ['Down']: s['cursor'] += 1
@@ -125,7 +141,30 @@ with tempfile.TemporaryDirectory(prefix='tmux-terminal-api-') as directory:
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
-    env = dict(os.environ, PORT=str(port), PATH=str(root) + os.pathsep + os.environ['PATH'])
+    brain_root = root / 'brain'
+    conv_id = '11111111-2222-3333-4444-555555555555'
+    conv_dir = brain_root / conv_id
+    conv_dir.mkdir(parents=True)
+    (conv_dir / 'plan.md').write_text('# Alpha Plan\n\n- Step 1\n- Step 2\n')
+    (conv_dir / 'plan.md.metadata.json').write_text(json.dumps({
+        'summary': 'Short alpha plan',
+        'updatedAt': '2026-12-01T18:00:00Z',
+        'requestFeedback': True,
+        'userFacing': True,
+    }))
+    (conv_dir / 'notes.md').write_text('# Notes\nExtra context.\n')
+    (conv_dir / 'notes.md.metadata.json').write_text(json.dumps({
+        'summary': 'Supporting notes',
+        'updatedAt': '2026-12-01T19:00:00Z',
+        'requestFeedback': False,
+        'userFacing': True,
+    }))
+    env = dict(
+        os.environ,
+        PORT=str(port),
+        PATH=str(root) + os.pathsep + os.environ['PATH'],
+        AGY_BRAIN_ROOT=str(brain_root),
+    )
     log = (root / 'server.log').open('w+')
     server = subprocess.Popen([str(ROOT / 'target/release/tmux-terminal')], cwd=root, env=env, stdout=log, stderr=log)
     base = f'http://127.0.0.1:{port}'
@@ -319,7 +358,82 @@ with tempfile.TemporaryDirectory(prefix='tmux-terminal-api-') as directory:
         state_file.write_text(json.dumps(state))
         non_agy = request('/api/capture', {'target': '0:1'})[2]
         assert 'agy_queued_send' not in non_agy, non_agy
-        print('HTTP checks passed: versioned caching, history limits, queued questions, AGY selection, AGY feedback auto-skip, AGY queued alt+m send, safe text submission, and stale-answer rejection.')
+        # AGY artifact banner detection, listing, safety checks, and multiline C-j review submission.
+        state = dict(mode='agy_artifact', question=1, cursor=0, keys=[], text=[], foreground='agy', pane_id='%17', conv_id=conv_id)
+        state_file.write_text(json.dumps(state))
+        art_cap = request('/api/capture', {'target': '0:1'})[2]
+        assert art_cap['agent'] == 'agy', art_cap
+        assert art_cap['agy_artifacts']['count'] == 2, art_cap
+        assert art_cap['agy_artifacts']['conversation_id'] == conv_id, art_cap
+        assert art_cap['agy_artifacts']['primary_name'] == 'plan.md', art_cap
+        # Window status reports artifact_count for cross-window awareness.
+        status_rows = request('/api/window-status')[2]
+        assert any(r.get('artifact_count') == 2 for r in status_rows), status_rows
+        # Non-AGY foreground process never exposes agy_artifacts.
+        state['foreground'] = 'bash'
+        state['pane_id'] = '%18'
+        state_file.write_text(json.dumps(state))
+        assert 'agy_artifacts' not in request('/api/capture', {'target': '0:1'})[2]
+        # POST /api/agy/artifacts lists requestFeedback:true first with full content.
+        state = dict(mode='agy_artifact', question=1, cursor=0, keys=[], text=[], foreground='agy', pane_id='%19', conv_id=conv_id)
+        state_file.write_text(json.dumps(state))
+        listed = request('/api/agy/artifacts', {'target': '0:1', 'include_content': True})[2]
+        assert listed['success'] and listed['conversation_id'] == conv_id, listed
+        assert [a['name'] for a in listed['artifacts']] == ['plan.md', 'notes.md'], listed
+        assert listed['artifacts'][0]['content'].startswith('# Alpha Plan'), listed
+        # Refuse review while AGY's native alt-screen /artifact viewer is open.
+        state['alternate_on'] = True
+        state_file.write_text(json.dumps(state))
+        st_alt, _, body_alt = request('/api/agy/artifact-review', {
+            'target': '0:1', 'conversation_id': conv_id,
+            'decisions': [{'name': 'plan.md', 'verdict': 'approved'}],
+        })
+        assert st_alt == 409 and not body_alt['success'], (st_alt, body_alt)
+        assert json.loads(state_file.read_text())['keys'] == []
+        # Refuse review while AGY composer has unsent draft text.
+        state['alternate_on'] = False
+        state['composer_draft'] = 'half typed'
+        state_file.write_text(json.dumps(state))
+        st_draft, _, body_draft = request('/api/agy/artifact-review', {
+            'target': '0:1', 'conversation_id': conv_id,
+            'decisions': [{'name': 'plan.md', 'verdict': 'approved'}],
+        })
+        assert st_draft == 409 and not body_draft['success'], (st_draft, body_draft)
+        # Refuse while busy unless allow_queue=true.
+        state['composer_draft'] = ''
+        state['busy'] = True
+        state_file.write_text(json.dumps(state))
+        st_busy, _, body_busy = request('/api/agy/artifact-review', {
+            'target': '0:1', 'conversation_id': conv_id,
+            'decisions': [{'name': 'plan.md', 'verdict': 'approved'}],
+        })
+        assert st_busy == 409 and body_busy.get('busy') is True, (st_busy, body_busy)
+        # Idle multiline review sends C-j between lines and one Enter, never raw newlines in -l.
+        state = dict(mode='agy_artifact', question=1, cursor=0, keys=[], text=[], foreground='agy', pane_id='%20', conv_id=conv_id)
+        state_file.write_text(json.dumps(state))
+        st_ok, _, body_ok = request('/api/agy/artifact-review', {
+            'target': '0:1',
+            'conversation_id': conv_id,
+            'decisions': [{'name': 'plan.md', 'verdict': 'approved'}],
+            'comments': [{'name': 'plan.md', 'line': 3, 'text': 'Keep step 1 idempotent'}],
+            'note': 'Build it!',
+        })
+        assert st_ok == 200 and body_ok['success'], (st_ok, body_ok)
+        sent_keys = json.loads(state_file.read_text())['keys']
+        assert sent_keys == [
+            ['-l', '[Approved] plan.md'],
+            ['C-j'],
+            ['C-j'],
+            ['-l', '[plan.md]'],
+            ['C-j'],
+            ['-l', 'L3: Keep step 1 idempotent'],
+            ['C-j'],
+            ['C-j'],
+            ['-l', 'Build it!'],
+            ['Enter'],
+        ], sent_keys
+        assert 'agy_artifacts' not in request('/api/capture', {'target': '0:1'})[2]
+        print('HTTP checks passed: versioned caching, history limits, queued questions, AGY selection, AGY feedback auto-skip, AGY queued alt+m send, AGY artifact review, safe text submission, and stale-answer rejection.')
     except Exception:
         log.flush(); log.seek(0); print(log.read()[-3000:])
         raise

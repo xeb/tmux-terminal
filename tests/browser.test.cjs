@@ -33,6 +33,8 @@ for (const engine of ['chromium', 'webkit']) {
         const histories = [];
         let questionsPending = false, questionsOpen = false, questionNumber = 1;
         let agyQueuedSend = null;
+        let agyArtifacts = null;
+        let submittedArtifactReview = null;
         let sentKeys = [];
         let sentCommand = null;
         let killedTarget = null;
@@ -68,6 +70,34 @@ for (const engine of ['chromium', 'webkit']) {
                     body.agent = 'agy';
                     body.agy_queued_send = agyQueuedSend;
                 }
+                if (agyArtifacts && target === '0:2') {
+                    body.agent = 'agy';
+                    body.agy_artifacts = agyArtifacts;
+                }
+            } else if (endpoint === '/api/agy/artifacts') {
+                body = {
+                    success: true,
+                    conversation_id: '11111111-2222-3333-4444-555555555555',
+                    pane_busy: false,
+                    tui_artifact_open: false,
+                    artifacts: [
+                        {
+                            name: 'design_plan.md',
+                            kind: 'markdown',
+                            path: '~/.gemini/antigravity-cli/brain/11111111-2222-3333-4444-555555555555/design_plan.md',
+                            size_bytes: 210,
+                            summary: 'Proposed cost-alert architecture',
+                            updated_at: '2026-12-01T18:00:00Z',
+                            request_feedback: true,
+                            user_facing: true,
+                            content: '# Cost Alert Design\n\n## 1. Summary\n\nAlert when hourly burn spikes.\n\n| Provider | Threshold |\n| --- | --- |\n| Gemini | $5/hr |\n',
+                        },
+                    ],
+                };
+            } else if (endpoint === '/api/agy/artifact-review') {
+                submittedArtifactReview = route.request().postDataJSON();
+                agyArtifacts = null;
+                body = { success: true, queued: false, message: '[design_plan.md]\nL5: Raise to $8/hr' };
             } else if (endpoint === '/api/picker/open') {
                 questionsOpen = true;
                 body = { success: true, picker: question() };
@@ -265,6 +295,47 @@ for (const engine of ['chromium', 'webkit']) {
         await page.locator('#queuedSendBtn').click();
         await page.locator('#queuedSendBtn').waitFor({ state: 'hidden' });
         assert.deepEqual(sentKeys.at(-1), { key: 'M-m', session: '0:2' });
+
+        // AGY artifact bottom bar docks below terminal output, opens the
+        // Markdown + line-comment review sheet, persists drafts across close,
+        // and submits structured comments back to /api/agy/artifact-review.
+        agyArtifacts = {
+            count: 1,
+            conversation_id: '11111111-2222-3333-4444-555555555555',
+            primary_name: 'design_plan.md',
+            updated_at: '2026-12-01T18:00:00Z',
+            fingerprint: 'fp-art-1',
+        };
+        await page.evaluate(() => captureOutput());
+        await page.locator('#artifactBar').waitFor({ state: 'visible' });
+        assert.match(await page.locator('#artifactBarLabel').textContent(), /1 ARTIFACT · design_plan\.md/);
+        const barPlacement = await page.evaluate(() => {
+            const outRect = document.querySelector('.output-frame').getBoundingClientRect();
+            const barRect = document.getElementById('artifactBar').getBoundingClientRect();
+            return { belowOutput: barRect.top >= outRect.bottom - 2, overflowX: document.documentElement.scrollWidth > window.innerWidth };
+        });
+        assert.ok(barPlacement.belowOutput && !barPlacement.overflowX, JSON.stringify(barPlacement));
+        await page.locator('#artifactBar').click();
+        await page.locator('#artifactModal.show').waitFor();
+        await page.locator('.art-md h1').waitFor({ state: 'visible' });
+        assert.equal(await page.locator('.art-md table tbody tr').count(), 1);
+        // Switch to LINES mode, comment on line 5, close, confirm draft badge, reopen and submit.
+        await page.locator('#artifactModeLines').click();
+        await page.locator('.art-line-row[data-line="5"]').click();
+        await page.locator('.art-composer-input').fill('Raise to $8/hr');
+        await page.locator('.art-composer-actions .art-btn-primary').click();
+        await page.locator('.art-comment-card').waitFor({ state: 'visible' });
+        await page.locator('#artifactCloseBtn').click();
+        await page.waitForFunction(() => !document.getElementById('artifactModal').classList.contains('show'));
+        assert.equal(await page.locator('#artifactBarDraft').textContent(), '1 COMMENT');
+        await page.locator('#artifactBar').click();
+        await page.locator('#artifactModal.show').waitFor();
+        await page.locator('#artifactActions .art-btn-primary').click();
+        await page.waitForFunction(() => !document.getElementById('artifactModal').classList.contains('show'));
+        await page.locator('#artifactBar').waitFor({ state: 'hidden' });
+        assert.equal(submittedArtifactReview.comments.length, 1);
+        assert.equal(submittedArtifactReview.comments[0].line, 5);
+        assert.equal(submittedArtifactReview.comments[0].text, 'Raise to $8/hr');
 
         const render = await page.evaluate(async () => {
             pausePolling();

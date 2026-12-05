@@ -513,12 +513,14 @@ const capturePoller = new AdaptivePoller(async (signal, current) => {
         updateAgentIndicator(null);
         updateQuestionQueue(null);
         updateAgyQueuedSend(null);
+        if (typeof window.updateAgyArtifacts === 'function') window.updateAgyArtifacts(null, null);
         loadWindows();
         return false;
     }
     updateAgentIndicator(data.agent || null, data.content || '');
     updateQuestionQueue(data.question_queue || null);
     updateAgyQueuedSend(data.agy_queued_send || null);
+    if (typeof window.updateAgyArtifacts === 'function') window.updateAgyArtifacts(target, data.agy_artifacts || null);
     updatePicker(target, data.picker || null);
     const working = updateWorking(data.content);
     const displayContent = data.styled_content ?? data.content ?? '';
@@ -594,6 +596,7 @@ let committing = false;
 let armedIndex = -1;                // touch: row awaiting a confirming second tap
 let pendingTargets = [];
 let busyTargets = new Map();        // target -> short elapsed, e.g. "10m"
+let artifactTargets = new Map();    // target -> artifact count awaiting review
 
 function updateQuestionQueue(queue) {
     questionQueue = queue;
@@ -1338,6 +1341,7 @@ function mergeHostStatuses() {
     }));
     pendingTargets = rows.filter(r => r.waiting).map(r => r.target);
     busyTargets = new Map(rows.filter(r => !r.waiting && r.verb).map(r => [r.target, shortElapsed(r.meta)]));
+    artifactTargets = new Map(rows.filter(r => r.artifact_count > 0).map(r => [r.target, r.artifact_count]));
     paintWindowStatus();
 }
 
@@ -1445,6 +1449,7 @@ function startCapture() {
         updateHistoryButton();
         updateQuestionQueue(null);
         updateAgyQueuedSend(null);
+        if (typeof window.updateAgyArtifacts === 'function') window.updateAgyArtifacts(target, null);
         clearPicker();
         updateWorking('');
         updateAgentIndicator(null);
@@ -1904,13 +1909,20 @@ function moveNwActive(delta) {
 }
 
 function renderWindowList() {
-    windowList.innerHTML = modalWindows.map((win, i) => `
+    windowList.innerHTML = modalWindows.map((win, i) => {
+        const artCount = artifactTargets.get(win.target) || 0;
+        const artBadge = artCount > 0
+            ? `<span class="window-artifact-badge" title="${artCount} artifact${artCount === 1 ? '' : 's'} to review">◆ ${artCount} ART</span>`
+            : '';
+        return `
         <div class="window-item ${i === modalSelectedIndex ? 'selected' : ''} ${win.current ? 'current' : ''}"
              data-index="${i}">
             <span class="window-target">${escapeHtml(win.name)}</span>
+            ${artBadge}
             ${win.current ? '<span class="window-marker">(active)</span>' : ''}
         </div>
-    `).join('');
+    `;
+    }).join('');
 
     // Add click handlers
     windowList.querySelectorAll('.window-item').forEach(item => {
@@ -1968,6 +1980,11 @@ async function reorderWindow(fromIdx, toIdx) {
 }
 
 function handleModalKeydown(e) {
+    // Handle AGY artifact review modal
+    if (typeof window.handleAgyArtifactKeydown === 'function' && window.handleAgyArtifactKeydown(e)) {
+        return true;
+    }
+
     // Handle upload modal
     if (uploadModal.classList.contains('show')) {
         if (e.key === 'Escape') {
@@ -2719,7 +2736,9 @@ commandInput.addEventListener('keydown', (e) => {
     // focus, and this handler's stopPropagation() would otherwise eat
     // the Enter before handleModalKeydown ever sees it.
     if (windowModal.classList.contains('show') || historyModal.classList.contains('show')
-        || killModal.classList.contains('show') || prefixMode) return;
+        || killModal.classList.contains('show')
+        || (typeof window.isAgyArtifactModalOpen === 'function' && window.isAgyArtifactModalOpen())
+        || prefixMode) return;
 
     if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();

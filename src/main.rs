@@ -1,3 +1,4 @@
+mod agy_artifacts;
 mod hosts;
 mod picker;
 mod session_model;
@@ -108,6 +109,10 @@ struct CaptureResponse {
     /// above the composer. Optional and additive for older clients.
     #[serde(skip_serializing_if = "Option::is_none")]
     agy_queued_send: Option<AgyQueuedSend>,
+    /// Live AGY artifact review indicator (`N artifact(s) · /artifact to review`)
+    /// directly above the composer. Optional and additive for older clients.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agy_artifacts: Option<agy_artifacts::AgyArtifactsHint>,
     /// The same pane with tmux's SGR attributes preserved. The web client uses
     /// this to reproduce terminal foregrounds and backgrounds (notably Codex's
     /// tinted composer) while mobile clients can safely ignore the new field.
@@ -321,6 +326,62 @@ fn is_agy_feedback_prompt(pane: &str) -> bool {
     false
 }
 
+fn is_agy_autocomplete_hint(text: &str) -> bool {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)^\s*↑/↓\s+Navigate\s*[·•]\s*enter\s+Select\s*[·•]\s*tab\s+Complete\s*$",
+        )
+        .expect("static regex")
+    });
+    re.is_match(text)
+}
+
+fn strip_agy_trailing_autocomplete(lines: &[&str]) -> usize {
+    if lines.is_empty() {
+        return 0;
+    }
+    let last = lines[lines.len() - 1];
+    let hint_start = if is_agy_autocomplete_hint(last) {
+        lines.len() - 1
+    } else if lines.len() >= 2 {
+        let prev = lines[lines.len() - 2];
+        if !is_agy_rule(prev) && !is_agy_rule(last) {
+            let joined = format!("{} {}", prev.trim(), last.trim());
+            if is_agy_autocomplete_hint(&joined) {
+                lines.len() - 2
+            } else {
+                return lines.len();
+            }
+        } else {
+            return lines.len();
+        }
+    } else {
+        return lines.len();
+    };
+
+    let scan_start = hint_start.saturating_sub(24);
+    if let Some(rule_idx) = (scan_start..hint_start)
+        .rev()
+        .find(|&i| is_agy_rule(lines[i]))
+    {
+        return rule_idx + 1;
+    }
+    lines.len()
+}
+
+pub(crate) fn strip_agy_below_composer(lines: &[&str]) -> usize {
+    let mut end = lines.len();
+    loop {
+        let next = strip_agy_trailing_autocomplete(&lines[..end]);
+        let next = strip_agy_trailing_bg_tasks(&lines[..next]);
+        if next == end {
+            return end;
+        }
+        end = next;
+    }
+}
+
 fn strip_agy_trailing_bg_tasks(lines: &[&str]) -> usize {
     let mut idx = lines.len();
     if idx > 0 && is_agy_rule(lines[idx - 1]) {
@@ -468,7 +529,7 @@ fn parse_agy_queued_send(pane: &str) -> Option<AgyQueuedSend> {
         }
     };
 
-    let before_bg = strip_agy_trailing_bg_tasks(&non_empty[..footer_start]);
+    let before_bg = strip_agy_below_composer(&non_empty[..footer_start]);
     if before_bg < 4 || !is_agy_rule(non_empty[before_bg - 1]) {
         return None;
     }
@@ -736,20 +797,23 @@ struct PaneSnapshot {
     styled_content: String,
     content: String,
     agent: Option<AgentKind>,
+    pane_id: Option<String>,
+    pane_pid: Option<u32>,
 }
 
 async fn capture_pane_snapshot(target: &str, history_lines: usize) -> Option<PaneSnapshot> {
     // Capture with terminal attributes. Plain text is derived from this one
     // snapshot so what the user sees and what the picker verifies cannot drift.
-    // Read history size, foreground command and capture in one tmux invocation. The web client
-    // starts with a small history and expands it only when scrolling back.
+    // Read history size, foreground command, pane id, pane pid and capture in
+    // one tmux invocation. The web client starts with a small history and
+    // expands it only when scrolling back.
     let output = hosts::tmux()
         .args([
             "display-message",
             "-p",
             "-t",
             target,
-            "#{history_size}\t#{pane_current_command}",
+            "#{history_size}\t#{pane_current_command}\t#{pane_id}\t#{pane_pid}",
             ";",
             "capture-pane",
             "-p",
@@ -767,7 +831,17 @@ async fn capture_pane_snapshot(target: &str, history_lines: usize) -> Option<Pan
     }
     let snapshot = String::from_utf8_lossy(&output.stdout);
     let (metadata, styled_content) = snapshot.split_once('\n').unwrap_or(("0", ""));
-    let (history_size, command) = metadata.split_once('\t').unwrap_or((metadata, ""));
+    let mut meta_parts = metadata.split('\t');
+    let history_size = meta_parts.next().unwrap_or("0");
+    let command = meta_parts.next().unwrap_or("");
+    let pane_id = meta_parts
+        .next()
+        .map(str::trim)
+        .filter(|s| s.starts_with('%'))
+        .map(str::to_string);
+    let pane_pid = meta_parts
+        .next()
+        .and_then(|s| s.trim().parse::<u32>().ok());
     let has_more =
         history_lines < 1000 && history_size.parse::<usize>().unwrap_or(0) > history_lines;
     let styled_content = styled_content.to_string();
@@ -778,6 +852,8 @@ async fn capture_pane_snapshot(target: &str, history_lines: usize) -> Option<Pan
         styled_content,
         content,
         agent,
+        pane_id,
+        pane_pid,
     })
 }
 
@@ -868,6 +944,7 @@ async fn capture_pane(Json(payload): Json<CaptureRequest>) -> impl IntoResponse 
             has_more: false,
             question_queue: None,
             agy_queued_send: None,
+            agy_artifacts: None,
             styled_content: None,
             window_closed: true,
             agent: None,
@@ -889,11 +966,17 @@ async fn capture_pane(Json(payload): Json<CaptureRequest>) -> impl IntoResponse 
     } else {
         None
     };
+    let agy_artifacts = if snap.agent == Some(AgentKind::Agy) {
+        agy_artifacts::detect_hint(&snap.content, snap.pane_id.as_deref(), snap.pane_pid).await
+    } else {
+        None
+    };
     (StatusCode::OK, Json(CaptureResponse {
         content: snap.content,
         has_more: snap.has_more,
         question_queue,
         agy_queued_send,
+        agy_artifacts,
         styled_content: Some(snap.styled_content),
         window_closed: false,
         agent: snap.agent,
@@ -1400,6 +1483,10 @@ async fn send_keys_literal(target: &str, text: &str) -> Result<(), String> {
     }
 }
 
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
+}
+
 #[derive(Clone, Serialize)]
 struct WindowStatus {
     target: String,
@@ -1411,6 +1498,9 @@ struct WindowStatus {
     /// Elapsed time and useful detail from the same live status line.
     #[serde(skip_serializing_if = "Option::is_none")]
     meta: Option<String>,
+    /// Count of AGY artifacts awaiting review on this window, if any.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    artifact_count: usize,
 }
 
 /// Claude Code prints one status line while it is running:
@@ -1681,9 +1771,10 @@ async fn collect_window_status() -> Result<Vec<WindowStatus>, String> {
     Ok(captures.into_iter().filter_map(|(target,pane)| {
         let waiting = picker::parse(&pane).is_some() || picker::question_queue(&pane).is_some();
         let working = if waiting { None } else { parse_working(&pane) };
-        if !waiting && working.is_none() { return None; }
+        let artifact_count = agy_artifacts::parse_agy_artifact_count(&pane).unwrap_or(0);
+        if !waiting && working.is_none() && artifact_count == 0 { return None; }
         let (verb, meta) = working.map(|(v,m)| (Some(v),Some(m))).unwrap_or_default();
-        Some(WindowStatus { target, waiting, verb, meta })
+        Some(WindowStatus { target, waiting, verb, meta, artifact_count })
     }).collect())
 }
 
@@ -3998,6 +4089,8 @@ async fn main() {
         .route("/api/new-window-named", post(new_window_named))
         .route("/api/eunice-models", get(eunice_models))
         .route("/api/session-model", post(session_model::handle))
+        .route("/api/agy/artifacts", post(agy_artifacts::list_artifacts))
+        .route("/api/agy/artifact-review", post(agy_artifacts::submit_review))
         .route("/api/openrouter-rankings", get(openrouter::rankings))
         .route("/api/rename-window", post(rename_window))
         .route("/api/kill-window", post(kill_window))
@@ -4605,6 +4698,48 @@ esc to cancel                                    auto · Gemini 4 Neon · xhigh
                 key: "M-m".to_string(),
                 shortcut: "⌥+m".to_string(),
                 preview: Some("ship it".to_string()),
+            })
+        );
+
+        // Autocomplete popup (`No matches` + navigation hint) open below the composer.
+        let with_no_matches_popup = "\
+⠋ Reading file...
+▸ /media/xeb/Evagrius/projects/robocaller/IMG_612... (alt+m to send immediately)
+────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────
+  No matches
+
+  ↑/↓ Navigate · enter Select · tab Complete
+  Press up to edit queued messages               auto · Gemini 4 Neon · medium
+";
+        assert_eq!(
+            parse_agy_queued_send(with_no_matches_popup),
+            Some(AgyQueuedSend {
+                key: "M-m".to_string(),
+                shortcut: "alt+m".to_string(),
+                preview: Some("/media/xeb/Evagrius/projects/robocaller/IMG_612...".to_string()),
+            })
+        );
+
+        // Autocomplete popup with multiple match rows and a wrapped navigation hint.
+        let with_matches_wrapped = "\
+▸ check the logs (alt+m to send immediately)
+────────
+> /mo
+────────
+  /model   Switch model
+  /mode    Switch mode
+  ↑/↓ Navigate · enter Select ·
+  tab Complete
+  Press up to edit queued messages   auto · Gemini 4 Neon · medium
+";
+        assert_eq!(
+            parse_agy_queued_send(with_matches_wrapped),
+            Some(AgyQueuedSend {
+                key: "M-m".to_string(),
+                shortcut: "alt+m".to_string(),
+                preview: Some("check the logs".to_string()),
             })
         );
     }

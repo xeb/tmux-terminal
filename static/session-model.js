@@ -171,6 +171,10 @@
             <span>MODEL &amp; EFFORT</span>
             <span class="sm-claude-sub">Change model or reasoning</span>
         </button>
+        <button type="button" class="sm-claude-item" id="claudeMenuArtifacts" role="menuitem" hidden>
+            <span>ARTIFACTS</span>
+            <span class="sm-claude-sub">View &amp; review conversation artifacts</span>
+        </button>
         <button type="button" class="sm-claude-item" id="claudeMenuRestart" role="menuitem">
             <span>RESTART SESSION</span>
             <span class="sm-claude-sub" id="claudeRestartSub">claude --yolo --resume</span>
@@ -182,6 +186,7 @@
         <div class="sm-runtime-choices" id="claudeRuntimeChoices" hidden></div>`;
     document.body.append(claudeMenu);
     const claudeMenuModel = claudeMenu.querySelector('#claudeMenuModel');
+    const claudeMenuArtifacts = claudeMenu.querySelector('#claudeMenuArtifacts');
     const claudeMenuRestart = claudeMenu.querySelector('#claudeMenuRestart');
     const claudeRestartSub = claudeMenu.querySelector('#claudeRestartSub');
     const claudeMenuRuntime = claudeMenu.querySelector('#claudeMenuRuntime');
@@ -526,6 +531,7 @@
     function openClaudeMenu() {
         const cur = currentSessionAgent();
         const restartable = cur === 'claude' || cur === 'pi';
+        claudeMenuArtifacts.hidden = cur !== 'agy' || typeof window.openAgyArtifacts !== 'function';
         claudeMenuRestart.hidden = !restartable;
         if (cur === 'claude') {
             claudeRestartSub.textContent = agentIndicator.dataset.updateReady === 'true'
@@ -648,6 +654,10 @@
         }
     }
     claudeMenuModel.addEventListener('click', () => openModelPicker());
+    claudeMenuArtifacts.addEventListener('click', () => {
+        closeClaudeMenu(false);
+        if (typeof window.openAgyArtifacts === 'function') window.openAgyArtifacts();
+    });
     claudeMenuRestart.addEventListener('click', () => { closeClaudeMenu(false); restartClaudeSession(); });
     claudeMenuRuntime.addEventListener('click', () => setRuntimeChoicesOpen(claudeRuntimeChoices.hidden));
     agentIndicator.addEventListener('click', () => {

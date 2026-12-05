@@ -61,6 +61,15 @@
             <div class="output-content" id="outputContent">Connecting...</div>
         </div>
 
+        <button type="button" class="artifact-bar" id="artifactBar" hidden>
+            <span class="artifact-bar-main">
+                <span class="artifact-bar-dot" aria-hidden="true">◆</span>
+                <span class="artifact-bar-label" id="artifactBarLabel"></span>
+                <span class="artifact-bar-draft" id="artifactBarDraft" hidden></span>
+            </span>
+            <span class="artifact-bar-action" id="artifactBarAction">REVIEW</span>
+        </button>
+
     </main>
 
     <div class="status" id="status"></div>
@@ -279,10 +288,80 @@
         <div class="image-modal-hint">Click outside or press Esc to close</div>
     </div>
 
+    <div class="modal-overlay artifact-modal-overlay" id="artifactModal" role="dialog" aria-modal="true" aria-labelledby="artifactModalTitle">
+        <div class="artifact-sheet" id="artifactSheet" tabindex="-1">
+            <div class="artifact-header">
+                <div class="artifact-header-left">
+                    <span class="artifact-header-dot" aria-hidden="true">◆</span>
+                    <span class="artifact-header-title" id="artifactModalTitle">ARTIFACT REVIEW</span>
+                </div>
+                <div class="artifact-header-tools">
+                    <button type="button" class="art-tool-btn" id="artifactTocBtn" title="Jump to section" aria-expanded="false" hidden>≡ TOC</button>
+                    <div class="art-mode-switch" id="artifactModeSwitch" role="group" aria-label="View mode">
+                        <button type="button" class="art-mode-btn active" id="artifactModeRead" data-mode="read" aria-pressed="true">READ</button>
+                        <button type="button" class="art-mode-btn" id="artifactModeLines" data-mode="lines" aria-pressed="false">LINES</button>
+                    </div>
+                    <button type="button" class="art-tool-btn" id="artifactMoreBtn" title="More actions" aria-expanded="false">⋯</button>
+                    <button type="button" class="art-close-btn" id="artifactCloseBtn" aria-label="Close artifact review">×</button>
+                </div>
+            </div>
+
+            <div class="artifact-toc-menu" id="artifactTocMenu" hidden></div>
+            <div class="artifact-more-menu" id="artifactMoreMenu" hidden>
+                <button type="button" class="art-more-item" id="artifactReloadItem">Reload artifact</button>
+                <button type="button" class="art-more-item" id="artifactCopyPathItem">Copy file path</button>
+                <button type="button" class="art-more-item" id="artifactOpenTuiItem">Open TUI /artifact (^R)</button>
+                <button type="button" class="art-more-item" id="artifactClearDraftItem">Clear draft comments</button>
+                <button type="button" class="art-more-item" id="artifactDismissBarItem">Dismiss bottom bar</button>
+            </div>
+
+            <div class="artifact-tabs" id="artifactTabs" role="tablist" hidden></div>
+
+            <div class="artifact-meta" id="artifactMeta" hidden>
+                <div class="artifact-meta-text">
+                    <div class="artifact-meta-summary" id="artifactMetaSummary"></div>
+                    <div class="artifact-meta-sub" id="artifactMetaSub"></div>
+                </div>
+                <div class="artifact-file-verdict" id="artifactFileVerdict" hidden>
+                    <button type="button" class="art-verdict-pill" id="artifactMarkApprove" data-verdict="approved">✓ APPROVE</button>
+                    <button type="button" class="art-verdict-pill" id="artifactMarkReject" data-verdict="rejected">✗ REJECT</button>
+                </div>
+            </div>
+
+            <div class="artifact-update-banner" id="artifactUpdateBanner" hidden>
+                <span>Artifact updated on disk</span>
+                <button type="button" class="art-tool-btn" id="artifactUpdateReloadBtn">RELOAD</button>
+            </div>
+
+            <div class="artifact-warning-banner" id="artifactWarningBanner" hidden></div>
+
+            <div class="artifact-body" id="artifactBody">
+                <div class="artifact-loading">Loading artifacts…</div>
+            </div>
+
+            <div class="artifact-footer" id="artifactFooter">
+                <div class="artifact-error-row" id="artifactErrorRow" hidden>
+                    <span class="artifact-error-text" id="artifactErrorText"></span>
+                    <button type="button" class="art-tool-btn" id="artifactQueueConfirmBtn" hidden>QUEUE ANYWAY</button>
+                </div>
+                <textarea
+                    class="artifact-note-input"
+                    id="artifactNoteInput"
+                    rows="1"
+                    placeholder="Add overall feedback or instructions…"
+                    autocomplete="off"
+                    spellcheck="true"
+                ></textarea>
+                <div class="artifact-actions" id="artifactActions"></div>
+            </div>
+        </div>
+    </div>
+
     <script src="/terminal.js" defer></script>
 
     <script src="/hosts.js" defer></script>
     <script src="/app.js" defer></script>
     <script src="/session-model.js" defer></script>
+    <script src="/artifact-review.js" defer></script>
 </body>
 </html>
